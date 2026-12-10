@@ -1,13 +1,16 @@
 import os
 import tempfile
+import shutil
+import uuid
 from PyQt6.QtCore import Qt, QPoint, QThread, pyqtSignal
-from PyQt6.QtGui import QPixmap, QPainter, QPen, QColor, QImage
+from PyQt6.QtGui import QUndoCommand, QUndoStack, QKeySequence, QPixmap, QPainter, QPen, QColor, QImage
 from PyQt6.QtWidgets import (
     QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QToolButton,
     QSlider,
     QComboBox,
     QMessageBox,
@@ -47,9 +50,26 @@ class _InpaintThread(QThread):
                     LOGGER.warning("Could not remove the temporary inpainting mask", exc_info=True)
 
 
+class _MaskEdit(QUndoCommand):
+    def __init__(self, canvas, label, before, after):
+        super().__init__(label)
+        self.canvas = canvas
+        self.before = before
+        self.after = after
+
+    def undo(self):
+        self.canvas.restore(self.before)
+
+    def redo(self):
+        self.canvas.restore(self.after)
+
+
 class _MaskCanvas(QWidget):
     def __init__(self, image_path):
         super().__init__()
+        self.image_path = image_path
+        self.history = QUndoStack(self)
+        self.history.setUndoLimit(50)
         self.base_pixmap = QPixmap(image_path)
         self.img_w = self.base_pixmap.width()
         self.img_h = self.base_pixmap.height()
@@ -99,16 +119,26 @@ class _MaskCanvas(QWidget):
             self.update()
 
     def mouseReleaseEvent(self, event):
-        self.drawing = False
+        if self.drawing:
+            self.drawing = False
+            after = (self.image_path, self.strokes.copy())
+            before = (self.image_path, self.strokes[:-1])
+            self.history.push(_MaskEdit(self, "涂抹", before, after))
 
-    def undo(self):
-        if self.strokes:
-            self.strokes.pop()
-            self.update()
+    def restore(self, state):
+        path, strokes = state
+        if path != self.image_path:
+            self.image_path = path
+            self.base_pixmap = QPixmap(path)
+        self.strokes = list(strokes)
+        self.update()
 
     def clear(self):
-        self.strokes.clear()
-        self.update()
+        if self.strokes:
+            self.change_image(self.image_path, "清空蒙版")
+
+    def change_image(self, path, label):
+        self.history.push(_MaskEdit(self, label, (self.image_path, self.strokes.copy()), (path, [])))
 
     def save_mask_png(self, path):
         mask = QImage(self.img_w, self.img_h, QImage.Format.Format_Grayscale8)
@@ -134,13 +164,16 @@ class EraserDialog(QDialog):
         super().__init__(parent)
         self.image_path = image_path
         self.applied = False
+        self._versions = tempfile.TemporaryDirectory(prefix=".eraser-versions-", dir=os.path.dirname(image_path))
         self.setWindowTitle("AI 无痕擦字 / 去水印 (LaMa)")
         self.resize(860, 700)
+        self._busy = False
         self._thread = None
         self._tmp_mask = None
 
         lay = QVBoxLayout(self)
-        bar = QHBoxLayout()
+        self.toolbar = QWidget()
+        bar = QHBoxLayout(self.toolbar)
 
         bar.addWidget(QLabel("引擎:"))
         self.cmb_engine = QComboBox()
@@ -158,20 +191,34 @@ class EraserDialog(QDialog):
         bar.addWidget(self.sld_brush)
         bar.addWidget(self.lbl_brush)
 
-        btn_undo = QPushButton("撤销")
+        self.canvas = _MaskCanvas(image_path)
+        self.edit_tools = QWidget()
+        edit_layout = QHBoxLayout(self.edit_tools)
+        edit_layout.setContentsMargins(0, 0, 0, 0)
+        self.history_actions = []
+        for action, shortcuts in (
+            (self.canvas.history.createUndoAction(self, "撤销"), ["Ctrl+Z"]),
+            (self.canvas.history.createRedoAction(self, "重做"), ["Ctrl+Y", "Ctrl+Shift+Z"]),
+        ):
+            action.setShortcuts([QKeySequence(s) for s in shortcuts])
+            self.history_actions.append(action)
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            self.addAction(action)
+            button = QToolButton(self.edit_tools)
+            button.setDefaultAction(action)
+            edit_layout.addWidget(button)
         btn_clear = QPushButton("清空")
         self.btn_run = QPushButton("执行 AI 擦除")
         self.btn_run.setStyleSheet("background:#10b981;color:#fff;font-weight:bold;padding:6px 14px;border-radius:4px;")
         btn_close = QPushButton("完成关闭")
 
         bar.addStretch()
-        bar.addWidget(btn_undo)
+        bar.addWidget(self.edit_tools)
         bar.addWidget(btn_clear)
         bar.addWidget(self.btn_run)
         bar.addWidget(btn_close)
-        lay.addLayout(bar)
+        lay.addWidget(self.toolbar)
 
-        self.canvas = _MaskCanvas(image_path)
         scroll = QScrollArea()
         scroll.setWidget(self.canvas)
         scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -182,10 +229,16 @@ class EraserDialog(QDialog):
         self.lbl_status.setStyleSheet("color:#475569;")
         lay.addWidget(self.lbl_status)
 
-        btn_undo.clicked.connect(self.canvas.undo)
         btn_clear.clicked.connect(self.canvas.clear)
         self.btn_run.clicked.connect(self._run_inpaint)
         btn_close.clicked.connect(self.accept)
+
+    def _set_busy(self, busy):
+        self._busy = busy
+        self.toolbar.setEnabled(not busy)
+        self.canvas.setEnabled(not busy)
+        self.history_actions[0].setEnabled(not busy and self.canvas.history.canUndo())
+        self.history_actions[1].setEnabled(not busy and self.canvas.history.canRedo())
 
     def _on_brush(self, v):
         self.canvas.brush_size = v
@@ -206,28 +259,39 @@ class EraserDialog(QDialog):
         self.btn_run.setEnabled(False)
         self.lbl_status.setText("正在运行 AI 擦除，请稍候...")
 
-        self._thread = _InpaintThread(self.image_path, mask_path, self.image_path, engine)
+        output = os.path.join(self._versions.name, uuid.uuid4().hex + (os.path.splitext(self.image_path)[1] or ".png"))
+        self._set_busy(True)
+        self._thread = _InpaintThread(self.canvas.image_path, mask_path, output, engine)
         self._thread.done.connect(self._on_done)
         self._thread.fail.connect(self._on_fail)
         self._thread.start()
 
     def _on_done(self, out_path):
-        self.applied = True
         if self._tmp_mask and os.path.isfile(self._tmp_mask):
             try:
                 os.remove(self._tmp_mask)
             except OSError:
                 pass
-        self.canvas.base_pixmap = QPixmap(out_path)
-        self.canvas.clear()
+        self.canvas.change_image(out_path, "擦除图片")
+        self._set_busy(False)
         self.btn_run.setEnabled(True)
         self.lbl_status.setText("✅ 擦除完成！可以继续涂抹其他区域，或点「完成关闭」。")
 
     def _on_fail(self, err):
+        self._set_busy(False)
         self.btn_run.setEnabled(True)
         self.lbl_status.setText("❌ 擦除失败")
         QMessageBox.critical(self, "擦除失败", err)
 
     def done(self, result):
-        if getattr(self, "_thread", None) is None or not self._thread.isRunning():
-            super().done(result)
+        if self._busy or (self._thread is not None and self._thread.isRunning()):
+            return
+        if self.canvas.image_path != self.image_path:
+            try:
+                shutil.copyfile(self.canvas.image_path, self.image_path)
+            except OSError as exc:
+                QMessageBox.critical(self, "保存擦除结果失败", str(exc))
+                return
+            self.applied = True
+        self._versions.cleanup()
+        super().done(result)

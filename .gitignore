@@ -1,6 +1,7 @@
 # Track only source, documentation, and the catalogs used by the application.
 /*
 !/.gitignore
+!/CHANGELOG.md
 !/README.md
 !/requirements.txt
 !/诊断模式启动.bat

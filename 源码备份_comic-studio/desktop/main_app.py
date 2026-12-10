@@ -18,8 +18,12 @@ if ROOT_DIR not in sys.path:
 
 from diagnostics import LOGGER, initialize, open_log_folder, qt_message
 from config import BASE_DIR, load_settings, get_tool_status
+from comicstudio_version import APP_VERSION
 
 if __name__ == "__main__":
+    if "--version" in sys.argv:
+        print(APP_VERSION)
+        sys.exit(0)
     initialize(BASE_DIR, debug="--debug" in sys.argv)
 
 from PyQt6.QtCore import Qt, QEvent, qInstallMessageHandler
@@ -42,7 +46,7 @@ from desktop.storyboard_pane import StoryboardPane
 class ComicStudioMainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("漫创工坊 ComicStudio — 漫画创作工具")
+        self.setWindowTitle(f"漫创工坊 ComicStudio {APP_VERSION} — 漫画创作工具")
         self.resize(1520, 900)
 
         cfg = load_settings()
@@ -186,13 +190,14 @@ def main():
         median = np.median(np.array([3, 1, 2], dtype=np.float32))
         LOGGER.info("Scroll slicer runtime check; numpy_median=%.1f", median)
         status = get_tool_status()
-        LOGGER.info("Diagnostics check completed; readiness=%s", {
+        LOGGER.info("Diagnostics check completed; version=%s readiness=%s", APP_VERSION, {
             key: value for key, value in status.items() if isinstance(value, bool)
         })
         return 0
 
     qInstallMessageHandler(qt_message)
     app = QApplication([arg for arg in sys.argv if arg != "--debug"])
+    app.setApplicationVersion(APP_VERSION)
 
     data_dir = os.path.normcase(os.path.realpath(load_settings()["data_dir"]))
     location = hashlib.sha256(os.fsencode(data_dir)).hexdigest()[:16]

@@ -659,6 +659,8 @@ class StoryboardPane(QWidget):
             self.addAction(action)
             button = QToolButton(header)
             button.setDefaultAction(action)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             h_lay.addWidget(button)
         main_col.addWidget(header)
 
@@ -785,11 +787,14 @@ class StoryboardPane(QWidget):
                 return
             project, selected, cursor, step = result
             pdir = self._proj_dir(project["id"])
-            for panel in project["panels"]:
+            for i, panel in enumerate(project["panels"]):
                 for media in ("image", "audio"):
                     rel = panel.get(f"{media}_rel")
-                    if rel and not panel.get(f"{media}_path"):
-                        panel[f"{media}_path"] = os.path.normpath(os.path.join(pdir, rel))
+                    key = f"{media}_path"
+                    if rel:
+                        local = os.path.normpath(os.path.join(pdir, rel))
+                        if local != panel.get(key) and (not panel.get(key) or os.path.isfile(local)):
+                            panel = project["panels"][i] = {**panel, key: local}
             self._write_state(project, history.steps, cursor)
         except (OSError, ValueError, KeyError, TypeError, IndexError, zlib.error) as exc:
             QMessageBox.warning(self, "无法恢复编辑", str(exc))
@@ -836,7 +841,7 @@ class StoryboardPane(QWidget):
         return True
 
     def has_running_task(self):
-        return self._worker is not None and self._worker.isRunning()
+        return self._worker is not None
 
     def _load_all_projects(self):
         if not self.flush_pending_save():
@@ -974,9 +979,15 @@ class StoryboardPane(QWidget):
         name, ok = QInputDialog.getText(self, "重命名项目", "新项目名称：", text=self.project["name"])
         if not ok or not name.strip():
             return
+        old_name = self.project["name"]
         self.project["name"] = name.strip()
+        try:
+            self._save_project("重命名工程")
+        except OSError as exc:
+            self.project["name"] = old_name
+            QMessageBox.critical(self, "重命名失败", str(exc))
+            return
         self.lbl_proj_title.setText(self.project["name"])
-        self._save_project("重命名工程")
         idx = self.cmb_projects.currentIndex()
         if idx >= 0:
             self.cmb_projects.setItemText(idx, self.project["name"])
@@ -1507,7 +1518,11 @@ class StoryboardPane(QWidget):
         _, panel = self._find_panel(pid)
         if not panel:
             return
-        self._backup_image(panel)
+        try:
+            self._backup_image(panel)
+        except OSError as exc:
+            QMessageBox.critical(self, "无法备份图片", str(exc))
+            return
         for key in ("subject_override","framing_review","jianying_motion","motion_plan"):
             panel.pop(key,None)
         panel["image_path"] = None
@@ -1563,11 +1578,15 @@ class StoryboardPane(QWidget):
 
     def _set_master_audio(self, path, display_name):
         pdir = self._proj_dir(self.project["id"])
+        original = self.project
+        self.project = {**original, "master_audio_rel": Path(os.path.relpath(path, pdir)).as_posix(),
+                        "master_audio_name": display_name}
+        try:
+            self._save_project("更换主音频")
+        except OSError:
+            self.project = original
+            raise
         self.master_audio_path = path
-        self.project["master_audio_rel"] = os.path.relpath(path, pdir).replace("\\", "/")
-        self.project["master_audio_name"] = display_name
-        self._project_dirty = True
-        self._save_project("更换主音频")
         self._refresh_master_audio_label()
 
     def _refresh_master_audio_label(self):
@@ -1665,7 +1684,7 @@ class StoryboardPane(QWidget):
                 QMessageBox.warning(self, "提示", "未能解析出字幕或文案")
                 return
 
-            panels = self.project["panels"]
+            panels = [dict(p) for p in self.project["panels"]]
             has_content = any(p.get("image_path") or p.get("backup_rel") or
                               p.get("audio_path") or (p.get("text") or "").strip() for p in panels)
             match, append, replace = "按行匹配（保留图片和配音）", "追加到工程末尾", "替换全部分镜"
@@ -1750,12 +1769,19 @@ class StoryboardPane(QWidget):
             elif mode == append:
                 panels.extend(imported)
             else:
-                self.project["panels"] = imported
+                panels = imported
 
-            sel = len(self.project["panels"]) - len(imported) if mode == append else 0
-            self.selected_panel_id = self.project["panels"][sel]["id"]
-            self._project_dirty = True
-            self._save_project("导入字幕或文案")
+            original = self.project
+            old_selection = self.selected_panel_id
+            self.project = {**original, "panels": panels}
+            sel = len(panels) - len(imported) if mode == append else 0
+            self.selected_panel_id = panels[sel]["id"]
+            try:
+                self._save_project("导入字幕或文案")
+            except OSError:
+                self.project = original
+                self.selected_panel_id = old_selection
+                raise
             self._rebuild_rows()
             LOGGER.info("Text imported; project=%s subtitle=%s mode=%s rows=%d",
                         self.project["id"], timed, mode, len(imported))
@@ -2435,5 +2461,10 @@ class StoryboardPane(QWidget):
         self._worker.row_updated.connect(_on_row_upd)
         self._worker.finished_ok.connect(_on_finish)
         self._worker.failed.connect(_on_fail)
-        self._worker.finished.connect(lambda: self.setEnabled(True))
+        def release_worker():
+            worker = self._worker
+            self._worker = None
+            worker.deleteLater()
+            self.setEnabled(True)
+        self._worker.finished.connect(release_worker)
         self._worker.start()

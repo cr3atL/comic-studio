@@ -31,6 +31,7 @@ def rebuild_pyz(archive):
     toc = dict(marshal.loads(archive[toc_offset:]))
     stdlib = Path(sys.base_prefix) / "Lib"
     additions = {
+        "comicstudio_version": SOURCE / "comicstudio_version.py",
         "ctypes.util": stdlib / "ctypes" / "util.py",
         "diagnostics": SOURCE / "diagnostics.py",
         "engines.project_history": SOURCE / "engines" / "project_history.py",

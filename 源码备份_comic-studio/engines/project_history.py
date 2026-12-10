@@ -15,6 +15,8 @@ def _fields(project):
 
 def _row_state(panel):
     # Relative media paths travel with a portable project.
+    if panel is None:
+        return None
     row = dict(panel)
     for media in ("image", "audio"):
         if row.get(media + "_rel"):
@@ -36,14 +38,14 @@ class ProjectHistory:
 
     def reset_baseline(self, project, selected):
         self.fields = copy.deepcopy(_fields(project))
-        self.rows = {p["id"]: copy.deepcopy(_row_state(p)) for p in project["panels"]}
+        self.rows = {p["id"]: copy.deepcopy(p) for p in project["panels"]}
         self.selected = selected
         self.typing = None
 
     def change(self, project, selected, label):
-        rows = {p["id"]: _row_state(p) for p in project["panels"]}
+        rows = {p["id"]: p for p in project["panels"]}
         changes = {key: [self.rows.get(key), rows.get(key)] for key in self.rows.keys() | rows.keys()
-                   if self.rows.get(key) != rows.get(key)}
+                   if _row_state(self.rows.get(key)) != _row_state(rows.get(key))}
         diff = {}
         if changes:
             diff["rows"] = changes
@@ -110,7 +112,7 @@ class ProjectHistory:
                 raise ValueError("分镜顺序与历史版本不一致")
             for pid, pair in diff.get("rows", {}).items():
                 current = _row_state(rows[pid]) if pid in rows else None
-                if current != pair[1-side]:
+                if current != _row_state(pair[1-side]):
                     raise ValueError("当前分镜与历史版本不一致")
                 if pair[side] is None:
                     rows.pop(pid)
