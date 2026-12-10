@@ -113,6 +113,7 @@ class ChromeView(QWidget):
         self._failed = False
         self._press_count = 1
         self._main_frame = None
+        self._main_loader = None
         self._blocked_hosts = blocked_hosts
         self._load_complete = False
         self._load_probe = QTimer(self)
@@ -149,6 +150,7 @@ class ChromeView(QWidget):
         if frame.get("parentId"):
             return
         self._main_frame = frame["id"]
+        self._main_loader = frame.get("loaderId")
         self._load_complete = False
         self._failed = bool(frame.get("unreachableUrl"))
         self._url = QUrl(frame.get("unreachableUrl") or frame["url"])
@@ -198,6 +200,9 @@ class ChromeView(QWidget):
 
     def title(self):
         return self._title
+
+    def chapter_resource_context(self):
+        return self.browser.pipe, self.session, self._main_frame, self._main_loader
 
     def url(self):
         return self._url

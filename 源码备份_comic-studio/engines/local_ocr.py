@@ -14,6 +14,28 @@ import numpy as np
 from PIL import Image
 
 
+_LATIN = re.compile(r"[A-Za-z]")
+_HANGUL = re.compile(r"[\uac00-\ud7a3\u3131-\u318e]")
+_KANA = re.compile(r"[\u3040-\u30fa]")
+_HAN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_SITE_MARK = re.compile(
+    r"https?://|www\.|[\w-]+\.(?:com|net|org|co|gg)\b"
+    r"|\b(?:new[\s.-]*toki|mana[\s.-]*toki|black[\s.-]*toon"
+    r"|a?sura[\s.-]*scans?|flame[\s.-]*comics?|reaper[\s.-]*scans?)\b",
+    re.I,
+)
+_OCR_NOISE = re.compile(r"(?:[A-Za-z]-){2,}|[oO]-(?:or|[lI])-", re.I)
+_REC_MODELS = {
+    "ko": ("korean_PP-OCRv4_rec_mobile.onnx", "korean_dict.txt"),
+    "ja": ("japan_PP-OCRv4_rec_mobile.onnx", "japan_dict.txt"),
+    "en": ("en_PP-OCRv4_rec_mobile.onnx", "en_dict.txt"),
+}
+
+
+def is_ocr_noise(text):
+    return not any(c.isalpha() for c in text) or bool(_SITE_MARK.search(text) or _OCR_NOISE.fullmatch(text))
+
+
 def _default_models_dir():
     cands = []
     try:
@@ -130,10 +152,9 @@ class LocalComicOCR:
     def __init__(self, models_dir=None):
         self.models_dir = models_dir or _default_models_dir()
         self._det_lock = threading.Lock()
-        self._rec_locks = {}
+        self._rec_init_lock = threading.Lock()
         self._det_net = None
-        self._rec_nets = {}
-        self._rec_vocabs = {}
+        self._recognizers = {}
 
     def is_ready(self):
         return (
@@ -151,27 +172,16 @@ class LocalComicOCR:
 
     def _get_rec(self, lang="ko"):
         lang = (lang or "ko").lower()
-        if lang not in ("ko", "ja", "en"):
+        if lang not in _REC_MODELS or not os.path.isfile(os.path.join(self.models_dir, _REC_MODELS[lang][0])):
             lang = "ko"
-        if lang not in self._rec_nets:
-            fname_map = {
-                "ko": ("korean_PP-OCRv4_rec_mobile.onnx", "korean_dict.txt"),
-                "ja": ("japan_PP-OCRv4_rec_mobile.onnx", "japan_dict.txt"),
-                "en": ("en_PP-OCRv4_rec_mobile.onnx", "en_dict.txt"),
-            }
-            onnx_fn, dict_fn = fname_map[lang]
-            p = os.path.join(self.models_dir, onnx_fn)
-            if not os.path.isfile(p):
-                onnx_fn, dict_fn = fname_map["ko"]
+        with self._rec_init_lock:
+            if lang not in self._recognizers:
+                onnx_fn, dict_fn = _REC_MODELS[lang]
                 p = os.path.join(self.models_dir, onnx_fn)
-                lang = "ko"
-            buf = np.fromfile(p, dtype=np.uint8)
-            net = cv2.dnn.readNetFromONNX(buf)
-            vocab = _extract_onnx_character_dict(p, os.path.join(self.models_dir, dict_fn))
-            self._rec_nets[lang] = net
-            self._rec_vocabs[lang] = vocab
-            self._rec_locks[lang] = threading.Lock()
-        return self._rec_nets[lang], self._rec_vocabs[lang], self._rec_locks[lang]
+                net = cv2.dnn.readNetFromONNX(np.fromfile(p, dtype=np.uint8))
+                vocab = _extract_onnx_character_dict(p, os.path.join(self.models_dir, dict_fn))
+                self._recognizers[lang] = (net, vocab, threading.Lock())
+            return self._recognizers[lang]
 
     def _detect_window(self, bgr, max_side=736, thresh=0.28, box_thresh=0.48, unclip=1.65):
         h, w = bgr.shape[:2]
@@ -317,6 +327,33 @@ class LocalComicOCR:
             results.append((text, avg_conf))
         return results
 
+    def _recognize_auto(self, crops):
+        # The Korean vocabulary covers Latin letters but has very few Japanese kana.
+        results = self.recognize_crops(crops, lang="ko")
+        english, uncertain = [], []
+        for idx, (text, score) in enumerate(results):
+            text = text or ""
+            hangul = len(_HANGUL.findall(text))
+            latin = len(_LATIN.findall(text))
+            if score >= .82 and hangul and hangul >= latin and not _KANA.search(text):
+                continue
+            if score >= .78 and latin >= 2 and not (hangul or _KANA.search(text) or _HAN.search(text)):
+                english.append(idx)
+            else:
+                uncertain.append(idx)
+
+        for idx, (text, score) in zip(uncertain, self.recognize_crops([crops[i] for i in uncertain], lang="ja")):
+            original, original_score = results[idx]
+            text, original = text or "", original or ""
+            if (_KANA.search(text) or _HAN.search(text)) and score >= .62 and score > original_score:
+                results[idx] = (text, score)
+            elif len(_LATIN.findall(text)) >= 2 and score >= .78 and not _HANGUL.search(original):
+                english.append(idx)
+        for idx, (text, score) in zip(english, self.recognize_crops([crops[i] for i in english], lang="en")):
+            if len(_LATIN.findall(text or "")) >= 2 and score >= max(.50, results[idx][1] - .15):
+                results[idx] = (text, score)
+        return results
+
     def scan_image_bubbles(self, pil_or_bgr, source_lang="ko"):
         """
         一站式极速扫描漫画图中的文字气泡：
@@ -334,27 +371,21 @@ class LocalComicOCR:
             bgr = pil_or_bgr
         h, w = bgr.shape[:2]
 
-        lang = (source_lang or "ko").lower()
-        if lang == "auto":
-            lang = "ko"  # 韩漫模型同时支持韩文+英文+数字，自动模式优先韩漫
+        lang = (source_lang or "ko").strip().lower()
 
         det = self.detect_boxes(bgr, max_side=960)
         if not det:
             return {"bubbles": [], "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1), "raw_lines": 0}
 
         crops = [_warp_crop_line(bgr, q) for q, _ in det]
-        recs = self.recognize_crops(crops, lang=lang)
+        recs = self._recognize_auto(crops) if lang == "auto" else self.recognize_crops(crops, lang=lang)
 
         # 过滤无效噪声行并测量每行底色（区分白底对话气泡 vs 彩色/深色特效字）
         lines = []
         gray_img = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         for (quad, det_sc), (txt, rec_sc) in zip(det, recs):
             txt = re.sub(r"\s+", " ", (txt or "")).strip()
-            if not txt or rec_sc < 0.50:
-                continue
-            # 过滤纯标点/纯单字符水印噪点（保留含有效韩/日/英文字母的文本）
-            has_letter = bool(re.search(r"[\uac00-\ud7a3\u3131-\u318e\u3040-\u30ff\u4e00-\u9fffA-Za-z]", txt))
-            if not has_letter:
+            if rec_sc < 0.50 or is_ocr_noise(txt):
                 continue
             if len(txt) == 1 and re.match(r"^[A-Za-z0-9]$", txt):
                 continue
@@ -443,8 +474,14 @@ def _group_lines_into_bubbles(lines, img_w, img_h):
 
     bubbles = []
     for grp in groups.values():
-        # 气泡内按从上到下、从左到右拼接完整句子
-        grp.sort(key=lambda it: (int(it["y1"] // max(8, it["h"] * 0.6)), it["x1"]))
+        # All fragments in a bubble use the same row tolerance, anchored at the first fragment in each row.
+        tolerance = max(5, float(np.median([item["h"] for item in grp])) * .5)
+        rows = []
+        for item in sorted(grp, key=lambda line: line["cy"]):
+            if not rows or item["cy"] - rows[-1][0]["cy"] > tolerance:
+                rows.append([])
+            rows[-1].append(item)
+        ordered = [item for row in rows for item in sorted(row, key=lambda line: line["x1"])]
         x1 = min(it["x1"] for it in grp)
         y1 = min(it["y1"] for it in grp)
         x2 = max(it["x2"] for it in grp)
@@ -458,12 +495,11 @@ def _group_lines_into_bubbles(lines, img_w, img_h):
         x2 = min(img_w, x2 + pad_x)
         y2 = min(img_h, y2 + pad_y)
 
-        src_text = " ".join(it["text"] for it in grp).strip()
+        src_text = " ".join(it["text"] for it in ordered).strip()
         avg_conf = float(np.mean([it["conf"] for it in grp]))
         white_bg = all(it["white_bg"] for it in grp)
 
-        # 过滤漫画网站常见英文/数字网址水印（如 .com / .net / http）
-        if re.search(r"(https?://|www\.|\.com|\.net|\.org|newtoki|manatoki|blacktoon)", src_text, re.I):
+        if is_ocr_noise(src_text):
             continue
 
         btype = "speech" if white_bg else "sfx"

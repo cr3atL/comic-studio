@@ -4,6 +4,8 @@ Windows 上的漫画与漫剧创作工作台，支持漫画分镜整理、图像
 
 启动时先显示创作大厅。点击作品封面或选择分集可打开双屏工作台。点击「返回大厅」或关闭工作台窗口会保存并回到大厅。再次打开分集时恢复其标签页、阅读位置和分镜编辑位置。「恢复最近删除」可找回上一次移除的作品或分集及其媒体和编辑历史。
 
+大厅「工具 → 文案与改稿指南」可离线查看漫画采集、按配音气口断句和逐格改稿示例。配套资料为[黑夜漫谈 AI 文案指令 SOP v1.3](docs/writing/script-sop.md) 和[新人改文手册](docs/writing/editing-handbook.md)。
+
 ## 下载与安装
 
 从[正式版本](https://github.com/cr3atL/comic-studio-v10/releases/latest)下载 Windows x64 附件。

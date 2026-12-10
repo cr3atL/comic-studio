@@ -8,6 +8,7 @@ import base64
 import subprocess
 import urllib.request
 import urllib.error
+from difflib import SequenceMatcher
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -474,12 +475,26 @@ def _http_post_json(url, payload, headers=None, timeout=45):
         raise RuntimeError(f"网络连接失败：{e.reason}") from e
 
 
+_TEXT_BATCH_LIMIT = 10
+_HAN_TEXT = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_HANGUL_OR_KANA = re.compile(r"[\uac00-\ud7a3\u3131-\u318e\u3040-\u30fa]")
+
+
+def _needs_translation_retry(src, zh):
+    if not zh:
+        return bool(src.strip())
+    if not (_HANGUL_OR_KANA.search(src) or re.search(r"[A-Za-z]", src)):
+        return False
+    # Shared kanji in an unchanged Japanese line are not proof of translation.
+    return not _HAN_TEXT.search(zh) or bool(_HANGUL_OR_KANA.search(zh)) or _dialogue_key(src) == _dialogue_key(zh)
+
+
+def _dialogue_key(text):
+    return "".join(char.casefold() for char in text if char.isalnum())
+
+
 def translate_texts_batch_fast(texts, cfg, context_lines=None):
-    """
-    ⚡ 纯文本极速批量漫画翻译（专供 local_fast 引擎，比 VLM 看图快 8~15 倍！）：
-    - 使用编号键 JSON 对象 {"1": "译文1", "2": "译文2", ...}，100% 杜绝数组错位
-    - 内置韩漫/日漫常见口语、俚语与釜山方言校正表，兼顾 0.15秒/句 极速与高准确度
-    """
+    """Translate batches of at most ten, retaining one result slot for each input."""
     if not texts:
         return []
 
@@ -495,21 +510,10 @@ def translate_texts_batch_fast(texts, cfg, context_lines=None):
     sys_prompt = (
         f"你是顶级{lang_desc}汉化组主笔翻译。请将用户给出的编号漫画气泡台词逐条翻译为地道、流畅、符合剧情张力的简体中文口语。\n"
         "【硬性准则】\n"
-        "1. 忠实原意、禁止胡编，自动修正OCR可能缺少空格或轻微粘连的词；\n"
+        "1. 忠实原意，修正 OCR 的缺空格或轻微粘连。每条外文必须译成含汉字的简体中文，禁止原样照抄；\n"
         "2. 地道俚语与方言校正：如 닥쳐=闭嘴、꺼져=滚/滚开、봐주세요=放过我吧/饶了我吧、미쳤어=疯了吗、설마=难道、행님/형님=大哥、맞심더=是/没错、~지예/~심더(釜山方言按自然语气翻)、씨발/젠장=该死/混蛋；\n"
         "3. 必须严格输出一个 JSON 对象，key 为原始数字编号字符串 \"1\"..\"N\"，value 为对应的简洁简体中文译文，严禁合并或漏翻编号，禁止输出任何解释。"
     )
-
-    parts = []
-    if glossary:
-        parts.append("【固定人名/专有名词表（必须严格遵守）】\n" + glossary[:1000])
-    if context_lines:
-        recent = [x for x in context_lines[-8:] if x]
-        if recent:
-            parts.append("【上文剧情台词参考（切勿重复翻译）】\n" + "\n".join(f"- {x}" for x in recent))
-    numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(texts))
-    parts.append(f"【待翻译的 {len(texts)} 条气泡原文】\n{numbered}\n\n请只返回 JSON 对象 {{\"1\": \"...\", ...}}：")
-    user_prompt = "\n\n".join(parts)
 
     is_local = ("127.0.0.1" in base_url) or ("localhost" in base_url)
     if is_local:
@@ -524,66 +528,199 @@ def translate_texts_batch_fast(texts, cfg, context_lines=None):
 
     headers = {"Authorization": f"Bearer {api_key or 'ollama'}"}
     ml = model.lower()
-    req_body = {
-        "model": model,
-        "temperature": 0.1,
-        "max_tokens": max(512, len(texts) * 65),
-        "messages": [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-    if is_local and ("thinking" not in ml):
-        req_body["response_format"] = {"type": "json_object"}
 
-    if kind == "gemini":
-        endpoint = f"{base_url.rstrip('/')}/models/{model}:generateContent?key={api_key}"
-        g_body = {
-            "systemInstruction": {"parts": [{"text": sys_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+    def request_batch(batch, retry=False):
+        instructions = sys_prompt
+        if retry:
+            instructions += "\n这些条目缺少中文译文。逐条补翻，勿保留外文原句。"
+        parts = []
+        if glossary:
+            parts.append("【固定人名/专有名词表（必须严格遵守）】\n" + glossary[:1000])
+        if context_lines:
+            recent = [x for x in context_lines[-8:] if x]
+            if recent:
+                parts.append("【上文剧情台词参考（切勿重复翻译）】\n" + "\n".join(f"- {x}" for x in recent))
+        numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(batch))
+        parts.append(f"【待翻译的 {len(batch)} 条气泡原文】\n{numbered}\n\n请只返回 JSON 对象 {{\"1\": \"...\", ...}}：")
+        user_prompt = "\n\n".join(parts)
+
+        req_body = {
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": max(512, len(batch) * 80),
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": user_prompt},
+            ],
         }
-        resp = _http_post_json(endpoint, g_body, timeout=timeout)
-        cands = resp.get("candidates") or []
-        parts_out = ((cands[0].get("content") or {}).get("parts")) or [] if cands else []
-        raw_text = "".join(str(p.get("text") or "") for p in parts_out)
-    else:
-        resp = _http_post_json(base_url, req_body, headers=headers, timeout=timeout)
-        choices = resp.get("choices") or []
-        if not choices:
-            raise RuntimeError(f"模型未返回有效结果：{str(resp)[:260]}")
-        msg = choices[0].get("message") or {}
-        content = msg.get("content")
-        raw_text = "".join(str(c.get("text") or "") for c in content if isinstance(c, dict)) if isinstance(content, list) else str(content or "")
+        if is_local and ("thinking" not in ml):
+            req_body["response_format"] = {"type": "json_object"}
 
-    payload = _extract_json_payload(raw_text)
-    # 兼容 {"1": "...", "2": "..."} 与偶发 {"zh": [...]} / {"translations": {...}}
-    mapping = {}
-    if isinstance(payload, dict):
-        inner = payload.get("translations") or payload.get("zh") or payload.get("items")
-        if isinstance(inner, dict):
-            mapping = {str(k).strip(): str(v).strip() for k, v in inner.items()}
-        elif isinstance(inner, list):
-            for idx, v in enumerate(inner):
-                mapping[str(idx + 1)] = str(v).strip()
+        if kind == "gemini":
+            endpoint = f"{base_url.rstrip('/')}/models/{model}:generateContent?key={api_key}"
+            g_body = {
+                "systemInstruction": {"parts": [{"text": instructions}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+            }
+            resp = _http_post_json(endpoint, g_body, timeout=timeout)
+            cands = resp.get("candidates") or []
+            parts_out = ((cands[0].get("content") or {}).get("parts")) or [] if cands else []
+            raw_text = "".join(str(p.get("text") or "") for p in parts_out)
         else:
-            for k, v in payload.items():
-                if str(k).strip().isdigit() and not isinstance(v, (dict, list)):
-                    mapping[str(k).strip()] = str(v).strip()
+            resp = _http_post_json(base_url, req_body, headers=headers, timeout=timeout)
+            choices = resp.get("choices") or []
+            if not choices:
+                raise RuntimeError(f"模型未返回有效结果：{str(resp)[:260]}")
+            msg = choices[0].get("message") or {}
+            content = msg.get("content")
+            raw_text = "".join(str(c.get("text") or "") for c in content if isinstance(c, dict)) if isinstance(content, list) else str(content or "")
+
+        try:
+            payload = _extract_json_payload(raw_text)
+        except ValueError:
+            return {}
+        inner = (payload.get("translations") or payload.get("zh") or payload.get("items")
+                 or payload.get("bubbles") or payload)
+        if isinstance(inner, list):
+            inner = dict(enumerate(inner, 1))
+        if not isinstance(inner, dict):
+            return {}
+        return {str(key).strip(): value.strip() for key, value in inner.items() if isinstance(value, str)}
 
     out = []
-    for i, src in enumerate(texts):
-        zh = mapping.get(str(i + 1), "").strip()
-        out.append(zh if zh else src)
+    for start in range(0, len(texts), _TEXT_BATCH_LIMIT):
+        batch = texts[start:start + _TEXT_BATCH_LIMIT]
+        first = request_batch(batch)
+        translated = [first.get(str(i), "") for i in range(1, len(batch) + 1)]
+        retry = [i for i, (src, zh) in enumerate(zip(batch, translated)) if _needs_translation_retry(src, zh)]
+        if retry:
+            try:
+                second = request_batch([batch[i] for i in retry], retry=True)
+            except (RuntimeError, OSError, ValueError):
+                second = {}
+            for number, i in enumerate(retry, 1):
+                candidate = second.get(str(number), "")
+                translated[i] = "" if _needs_translation_retry(batch[i], candidate) else candidate
+        out.extend(translated)
     return out
 
 
-def translate_chapter_images_fast(entries, cfg, on_batch_ready=None, on_status=None, should_stop=None, batch_size=18):
-    """
-    🚀 整话极速离线「CPU-OCR + GPU-Ollama 并行流水线」：
-    - 生产者线程（20核CPU）：C++ PP-OCRv4 扫描漫画原图，每攒满一批（约18格）立刻投喂给显卡，无需等整话扫完！
-    - 消费者线程（RTX 5060 Ti）：收到即秒译并实时铺上网页，首屏 ~3秒出中文，50张整话仅需 ~9~12 秒！
-    """
+def _screen_bubbles(entry, idx, ocr, source_lang):
+    from engines.local_ocr import is_ocr_noise
+
+    im = entry.get("pil")
+    if im is None or is_image_mostly_blank(im):
+        return []
+    scan = ocr.scan_image_bubbles(im, source_lang=source_lang)
+    px, py = float(entry.get("x", 0)), float(entry.get("y", 0))
+    dw, dh = float(entry.get("w", im.width)), float(entry.get("h", im.height))
+    if dw <= 0 or dh <= 0:
+        return []
+    positioned = "y" in entry
+    observed = []
+    for bubble in scan.get("bubbles") or []:
+        src = (bubble.get("src") or "").strip()
+        if is_ocr_noise(src):
+            continue
+        # OCR pixel bounds are authoritative. Normalized coordinates are the legacy fallback.
+        coords = [
+            min(size, max(0, bubble[pixel] if pixel in bubble else bubble[normalized] * size / 1000))
+            for pixel, normalized, size in (
+                ("x1", "left", im.width), ("y1", "top", im.height),
+                ("x2", "right", im.width), ("y2", "bottom", im.height),
+            )
+        ]
+        x1, y1, x2, y2 = coords
+        if x1 >= x2 or y1 >= y2:
+            continue
+        box = (px + x1 / im.width * dw, py + y1 / im.height * dh,
+               px + x2 / im.width * dw, py + y2 / im.height * dh)
+        top_cut, bottom_cut = y1 <= im.height * .022, y2 >= im.height * .978
+        observed.append({
+            "src": src, "key": _dialogue_key(src), "box": box, "positioned": positioned,
+            "top_cut": top_cut, "bottom_cut": bottom_cut,
+            "placement": {"entry_idx": idx, "lx": x1, "ly": y1, "lw": x2 - x1, "lh": y2 - y1,
+                          "type": bubble.get("type", "speech")},
+        })
+    return observed
+
+
+def _read_overlap(a, b):
+    """Rank adjacent captures of the same bubble using bounds and OCR evidence."""
+    if not a["positioned"] or not b["positioned"]:
+        return 0
+    ax, ay, ar, ab = a["box"]
+    bx, by, br, bb = b["box"]
+    horizontal = (min(ar, br) - max(ax, bx)) / min(ar - ax, br - bx)
+    if horizontal < .55:
+        return 0
+    h = min(ab - ay, bb - by)
+    vertical = min(ab, bb) - max(ay, by)
+    first, second = a["key"], b["key"]
+    # A shared string or passage can confirm a duplicate in the overlap band.
+    if vertical >= .30 * h and (first == second or (min(len(first), len(second)) >= 3
+                                                    and (first in second or second in first))):
+        return 2 + min(vertical / h, 1) + horizontal
+    # Only join complementary fragments near the cut edges of consecutive captures.
+    if a["bottom_cut"] and b["top_cut"] and ay < by and ab < bb:
+        width_ratio = min(ar - ax, br - bx) / max(ar - ax, br - bx)
+        if horizontal >= .72 and width_ratio >= .50 and vertical >= -min(14, h * .35):
+            return 1 + horizontal
+    # When OCR differs, high spatial agreement and a clipped observation are needed.
+    if vertical >= .65 * h and (a["top_cut"] or a["bottom_cut"] or b["top_cut"] or b["bottom_cut"]):
+        if SequenceMatcher(None, first, second, autojunk=False).ratio() >= .72:
+            return 2 + horizontal
+    return 0
+
+
+def _join_overlapping_text(first, second):
+    """Keep raw OCR spelling while removing a repeated suffix/prefix at a seam."""
+    a, b = _dialogue_key(first), _dialogue_key(second)
+    if a in b:
+        return second
+    if b in a:
+        return first
+    for length in range(min(len(a), len(b)), 1, -1):
+        if a.endswith(b[:length]):
+            seen = 0
+            for idx, char in enumerate(second):
+                if char.isalnum():
+                    seen += len(char.casefold())
+                    if seen >= length:
+                        tail = second[idx + 1:].lstrip()
+                        return first.rstrip() + (" " + tail if tail and tail[0].isalnum() else tail)
+    return first.rstrip() + " " + second.lstrip()
+
+
+def _merge_screen_bubble(item, current):
+    previous = item["latest"]
+    best = item["best"]
+    item["latest"] = current
+    item["placements"].append(current["placement"])
+    best_cut = best["top_cut"] or best["bottom_cut"]
+    current_cut = current["top_cut"] or current["bottom_cut"]
+    if best_cut and current_cut and previous["bottom_cut"] and current["top_cut"]:
+        _, ay, _, ab = previous["box"]
+        bx, by, br, bb = current["box"]
+        if ay < by and ab < bb:
+            combined = _join_overlapping_text(item["src"], current["src"])
+            if combined not in (item["src"], current["src"]):
+                item["src"] = combined
+                x, y, right, bottom = item["box"]
+                item["box"] = (min(x, bx), min(y, by), max(right, br), max(bottom, bb))
+                return
+    if (best_cut and not current_cut) or (
+        best_cut == current_cut and len(current["key"]) > len(_dialogue_key(item["src"]))
+    ):
+        item["best"] = current
+        item["src"] = current["src"]
+        item["box"] = current["box"]
+
+
+def translate_chapter_images_fast(entries, cfg, on_batch_ready=None, on_status=None, should_stop=None,
+                                  batch_size=_TEXT_BATCH_LIMIT):
+    """Scan with a one-image lookahead and stream unique document bubbles while retaining all image placements."""
     import queue
     import threading
     from engines.local_ocr import get_local_ocr
@@ -595,98 +732,103 @@ def translate_chapter_images_fast(entries, cfg, on_batch_ready=None, on_status=N
 
     source_lang = cfg.get("source_lang") or "ko"
     total_imgs = len(entries)
+    batch_size = max(1, min(_TEXT_BATCH_LIMIT, int(batch_size)))
     batch_q = queue.Queue(maxsize=8)
-    state = {"ocr_sec": 0.0, "total_bubbles": 0, "ocr_err": None}
+    abort = threading.Event()
+    state = {"ocr_sec": 0.0, "detected": 0, "error": None}
+    entries_bubbles = {idx: [] for idx in range(total_imgs)}
 
-    def _ocr_producer():
-        t_ocr = time.perf_counter()
-        dedup = []
-        pending = []
+    def put(batch):
+        # Cancellation or a failed model call must also release a producer blocked on a full queue.
+        while not abort.is_set():
+            try:
+                batch_q.put(batch, timeout=.1)
+                return
+            except queue.Full:
+                continue
+
+    def producer():
+        started = time.perf_counter()
+        active, ready = [], []
         try:
-            for idx, ent in enumerate(entries):
-                if should_stop and should_stop():
-                    break
-                pil_im = ent.get("pil")
-                if pil_im is None or is_image_mostly_blank(pil_im):
-                    continue
-                res = ocr.scan_image_bubbles(pil_im, source_lang=source_lang)
-                px = float(ent.get("x", 0.0))
-                py = float(ent.get("y", 0.0))
-                dw = max(1.0, float(ent.get("w", pil_im.width)))
-                dh = max(1.0, float(ent.get("h", pil_im.height)))
-                for b in res.get("bubbles") or []:
-                    src_txt = (b.get("src") or "").strip()
-                    # 过滤韩文混入随机拉丁字母的涂鸦噪点（如 그oltlol）
-                    if re.search(r"[\uac00-\ud7a3]", src_txt) and re.search(r"[a-zA-Z]{3,}", src_txt) and len(src_txt) <= 10:
-                        continue
-                    bx = px + (b["left"] / 1000.0) * dw
-                    by = py + (b["top"] / 1000.0) * dh
-                    bw = max(46.0, ((b["right"] - b["left"]) / 1000.0) * dw)
-                    bh = max(26.0, ((b["bottom"] - b["top"]) / 1000.0) * dh)
-                    cx, cy = bx + bw * 0.5, by + bh * 0.5
-                    dup = False
-                    for ex in dedup:
-                        ix = max(0.0, min(bx + bw, ex["x"] + ex["w"]) - max(bx, ex["x"]))
-                        iy = max(0.0, min(by + bh, ex["y"] + ex["h"]) - max(by, ex["y"]))
-                        inter = ix * iy
-                        min_a = max(1.0, min(bw * bh, ex["w"] * ex["h"]))
-                        dist = ((cx - (ex["x"] + ex["w"] * 0.5)) ** 2 + (cy - (ex["y"] + ex["h"] * 0.5)) ** 2) ** 0.5
-                        if (inter / min_a) > 0.36 or dist < 32.0:
-                            dup = True
-                            break
-                    if dup:
-                        continue
-                    item = {"x": bx, "y": by, "w": bw, "h": bh, "type": b.get("type", "speech"), "src": src_txt}
-                    dedup.append(item)
-                    pending.append(item)
-                    state["total_bubbles"] = len(dedup)
-                    if len(pending) >= batch_size:
-                        batch_q.put(list(pending))
-                        pending.clear()
-                if on_status and (idx % 6 == 0 or idx == total_imgs - 1):
-                    on_status(f"⚡ 边扫边译并行中：OCR {idx + 1}/{total_imgs} 张（已发现 {len(dedup)} 格）...")
-            if pending and not (should_stop and should_stop()):
-                batch_q.put(list(pending))
-        except Exception as e:
-            state["ocr_err"] = e
+            for idx, entry in enumerate(entries):
+                if abort.is_set() or (should_stop and should_stop()):
+                    return
+                previous = active
+                active = []
+                for current in _screen_bubbles(entry, idx, ocr, source_lang):
+                    best_score, match_idx = 0, None
+                    for i, item in enumerate(previous):
+                        score = _read_overlap(item["latest"], current)
+                        if score > best_score:
+                            best_score, match_idx = score, i
+                    if match_idx is None:
+                        state["detected"] += 1
+                        item = {"src": current["src"], "box": current["box"], "best": current,
+                                "latest": current, "placements": [current["placement"]],
+                                "bubble_id": state["detected"]}
+                    else:
+                        item = previous.pop(match_idx)
+                        _merge_screen_bubble(item, current)
+                    active.append(item)
+                ready.extend(previous)
+                while len(ready) >= batch_size and not abort.is_set():
+                    put(ready[:batch_size])
+                    del ready[:batch_size]
+                if on_status and not abort.is_set() and (idx % 6 == 0 or idx == total_imgs - 1):
+                    on_status(f"OCR {idx + 1}/{total_imgs} 张，已识别 {state['detected']} 格")
+            ready.extend(active)
+            for i in range(0, len(ready), batch_size):
+                put(ready[i:i + batch_size])
+        except Exception as exc:
+            state["error"] = exc
         finally:
-            state["ocr_sec"] = round(time.perf_counter() - t_ocr, 2)
-            batch_q.put(None)
+            state["ocr_sec"] = round(time.perf_counter() - started, 2)
+            put(None)
 
-    prod = threading.Thread(target=_ocr_producer, daemon=True)
-    prod.start()
-
+    worker = threading.Thread(target=producer, daemon=True)
+    worker.start()
     context_lines = []
-    done_cnt = 0
-    while True:
-        batch = batch_q.get()
-        if batch is None:
-            break
-        if should_stop and should_stop():
-            break
-        src_list = [b["src"] for b in batch]
-        zh_list = translate_texts_batch_fast(src_list, cfg, context_lines=context_lines)
-        render_batch = []
-        for b, zh in zip(batch, zh_list):
-            item = dict(b)
-            item["zh"] = zh
-            render_batch.append(item)
-            if zh:
+    translated_count = missed_count = 0
+    try:
+        while True:
+            batch = batch_q.get()
+            if batch is None or (should_stop and should_stop()):
+                break
+            translations = translate_texts_batch_fast([item["src"] for item in batch], cfg, context_lines)
+            if should_stop and should_stop():
+                break
+            render_batch = []
+            for item, zh in zip(batch, translations):
+                if not zh:
+                    missed_count += 1
+                    continue
+                x, y, right, bottom = item["box"]
+                placement = item["best"]["placement"]
+                render_batch.append({"x": x, "y": y, "w": right - x, "h": bottom - y,
+                                     "type": placement["type"], "src": item["src"], "zh": zh})
+                for p in item["placements"]:
+                    local = {key: value for key, value in p.items() if key != "entry_idx"}
+                    entries_bubbles[p["entry_idx"]].append({
+                        **local, "bubble_id": item["bubble_id"], "src": item["src"], "zh": zh,
+                    })
                 context_lines.append(zh)
-        context_lines = context_lines[-10:]
-        done_cnt += len(render_batch)
-        tot_now = max(done_cnt, state["total_bubbles"])
-        if on_batch_ready:
-            on_batch_ready(render_batch, done_cnt, tot_now)
-
-    prod.join(timeout=5.0)
-    if state["ocr_err"] is not None:
-        raise state["ocr_err"]
+            context_lines = context_lines[-10:]
+            translated_count += len(render_batch)
+            if on_batch_ready and render_batch:
+                on_batch_ready(render_batch, translated_count, state["detected"])
+        if state["error"] is not None:
+            raise state["error"]
+    finally:
+        abort.set()
+        worker.join()
 
     return {
-        "total_bubbles": done_cnt,
+        "total_bubbles": translated_count,
+        "untranslated_bubbles": missed_count,
         "ocr_sec": state["ocr_sec"],
         "elapsed_sec": round(time.perf_counter() - t0, 2),
+        "entries_bubbles": entries_bubbles,
     }
 
 
@@ -728,6 +870,8 @@ def translate_manhwa_image(pil_img, cfg, context_lines=None):
             llm_ms = round((time.perf_counter() - t_llm) * 1000, 1)
             out_bubbles = []
             for b, zh in zip(raw_b, zh_list):
+                if not zh:
+                    continue
                 out_bubbles.append({
                     "left": b["left"],
                     "top": b["top"],
@@ -742,6 +886,7 @@ def translate_manhwa_image(pil_img, cfg, context_lines=None):
                 "elapsed_sec": round(time.perf_counter() - t0, 2),
                 "ocr_ms": scan.get("elapsed_ms", 0),
                 "llm_ms": llm_ms,
+                "untranslated_bubbles": len(raw_b) - len(out_bubbles),
                 "model": f"OCR+{model}",
             }
         # 若模型文件缺失，自动降级为 Ollama VLM

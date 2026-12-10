@@ -175,8 +175,14 @@ class LobbyViewTests(unittest.TestCase):
         for target in (self.pane.update_button, self.pane.notes_button, self.button(self.pane, "打开数据目录")):
             self.tab_to(target)
             self.assertTrue(self.pane.rect().contains(QRect(target.mapTo(self.pane, QPoint()), target.size())))
-        self.assertEqual([a.text() for a in self.pane.tools_button.menu().actions()],
-                         ["音频剪气口", "图像处理", "翻译设置", "剪映草稿目录"])
+        actions = self.pane.tools_button.menu().actions()
+        self.assertEqual([a.text() for a in actions],
+                         ["音频剪气口", "图像处理", "翻译设置", "剪映草稿目录", "文案与改稿指南"])
+        with patch("desktop.lobby_pane.QDesktopServices.openUrl", return_value=True) as opened:
+            actions[-1].trigger()
+        guide = Path(opened.call_args.args[0].toLocalFile())
+        self.assertEqual(guide.name, "index.html")
+        self.assertTrue(guide.is_file())
 
     def test_match_focus_scroll_and_escape(self):
         # Only one episode in this series matches. Earlier cards keep the result grid scrollable.

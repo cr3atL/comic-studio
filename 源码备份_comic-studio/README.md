@@ -36,8 +36,8 @@ python .\源码备份_comic-studio\rebuild_portable.py .\漫创工坊.exe.v10-or
 
 ```powershell
 $src = ".\源码备份_comic-studio"
-$program = ".\release-assets\program-1.1.0"
-$out = ".\release-assets\v1.1.0"
+$program = ".\release-assets\program-1.2.0"
+$out = ".\release-assets\v1.2.0"
 $pub = Join-Path $src "release_public_key.pem"
 python "$src\rebuild_portable.py" ".\漫创工坊.exe.v10-original.bak" $program --public-key $pub
 python "$src\official_assets.py" build --output-dir $out
@@ -50,5 +50,5 @@ python "$src\build_portable_bundle.py" $out --commit (git rev-parse HEAD)
 源码提交推送到 `origin/main` 后，使用已获得发布权限的 GitHub CLI 创建并核验草稿。加入 `--publish` 会把核验通过的草稿设为最新正式版。
 
 ```powershell
-python "$src\publish_release.py" --assets $out --public-key $pub --extra "$out\ComicStudio-1.1.0-windows-x64-portable.zip" --extra "$out\comicstudio-media-v1.1.0.zip" --extra "$out\comicstudio-ocr-v1.1.0.zip" --extra ".\assets\official_assets.json" --publish
+python "$src\publish_release.py" --assets $out --public-key $pub --extra "$out\ComicStudio-1.2.0-windows-x64-portable.zip" --extra "$out\comicstudio-media-v1.2.0.zip" --extra "$out\comicstudio-ocr-v1.2.0.zip" --extra ".\assets\official_assets.json" --publish
 ```

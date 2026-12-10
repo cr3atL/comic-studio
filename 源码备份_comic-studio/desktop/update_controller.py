@@ -140,7 +140,8 @@ class UpdateController(QObject):
     def _load_receipt(self):
         state = self._state()
         installed = state.get("installed")
-        if not installed and not state.get("failed") and not state.get("pending") and self.installable:
+        if ((installed or {}).get("version") != APP_VERSION and self.installable
+                and not state.get("failed") and not state.get("pending")):
             path = safe_path(self.root / "ComicStudio-first-run.json")
             if path.is_file():
                 checked = subprocess.run([self.root / LAUNCHER, "--verify", path, safe_path(path.with_suffix(".json.sig"))],
@@ -152,7 +153,7 @@ class UpdateController(QObject):
                             self.lobby.isVisible() and Path(self.lobby.cfg["data_dir"]).is_dir()):
                         installed = {"id": migration["app_sha256"], "version": APP_VERSION, "notes": migration["notes"]}
                         self._path("state.json").parent.mkdir(exist_ok=True)
-                        write_json_atomic(self._path("state.json"), {"installed": installed})
+                        write_json_atomic(self._path("state.json"), {**state, "installed": installed})
         if installed and installed.get("version") == APP_VERSION:
             self.receipt = installed
         if state.get("failed"):

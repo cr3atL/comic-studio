@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>黑夜漫谈 · AI新手手把手操作与改文全指南</title>
+<style>
+  :root {
+    --bg: #f1f5f9;
+    --card: #ffffff;
+    --ink: #0f172a;
+    --muted: #475569;
+    --primary: #0f766e;
+    --primary-dark: #115e59;
+    --accent: #ea580c;
+    --danger: #dc2626;
+    --danger-bg: #fef2f2;
+    --ok: #15803d;
+    --ok-bg: #f0fdf4;
+    --border: #e2e8f0;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    line-height: 1.7;
+  }
+  .hero {
+    background: #212528;
+    color: #fff;
+    padding: 36px 20px 30px;
+    text-align: center;
+  }
+  .hero h1 { margin: 0 0 10px; font-size: 28px; letter-spacing: 0.5px; }
+  .hero p { margin: 0 auto; max-width: 760px; color: #cbd5e1; font-size: 15px; }
+  .nav-pills {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+  .nav-pills a {
+    text-decoration: none;
+    color: var(--ink);
+    font-weight: 600;
+    font-size: 13.5px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    transition: all 0.15s;
+  }
+  .nav-pills a:hover { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .wrap { max-width: 980px; margin: 22px auto 60px; padding: 0 16px; }
+  .section {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 24px 26px;
+    margin-bottom: 22px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  }
+  .sec-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 16px;
+    font-size: 21px;
+    color: #0f172a;
+    border-bottom: 2px solid #f1f5f9;
+    padding-bottom: 10px;
+  }
+  .badge {
+    display: inline-block;
+    background: var(--primary);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 10px;
+    border-radius: 999px;
+  }
+  .badge-warn { background: var(--accent); }
+  .badge-red { background: var(--danger); }
+  .step-card {
+    border: 1px solid #cbd5e1;
+    border-left: 5px solid var(--primary);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+    background: #f8fafc;
+  }
+  .step-card h3 { margin: 0 0 8px; font-size: 17px; color: #0f172a; }
+  .step-card ul { margin: 6px 0 0; padding-left: 20px; }
+  .step-card li { margin-bottom: 6px; }
+  .kbd {
+    display: inline-block;
+    background: #1e293b;
+    color: #fff;
+    padding: 1px 8px;
+    border-radius: 5px;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .tip-box {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin: 12px 0;
+    font-size: 14px;
+    color: #78350f;
+  }
+  .prompt-box {
+    position: relative;
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin: 12px 0 16px;
+    font-size: 13.5px;
+    white-space: pre-wrap;
+    font-family: "Microsoft YaHei", Consolas, monospace;
+    line-height: 1.65;
+  }
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #0d9488;
+    color: #fff;
+    border: none;
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    margin-bottom: 6px;
+  }
+  .copy-btn:hover { background: #0f766e; }
+  .copy-btn.copied { background: #16a34a; }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 14px;
+    margin: 12px 0;
+  }
+  .bad-box {
+    background: var(--danger-bg);
+    border: 1px solid #fecaca;
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .good-box {
+    background: var(--ok-bg);
+    border: 1px solid #bbf7d0;
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .bad-box h4 { margin: 0 0 8px; color: var(--danger); font-size: 15px; }
+  .good-box h4 { margin: 0 0 8px; color: var(--ok); font-size: 15px; }
+  .code-lines {
+    background: #fff;
+    border: 1px dashed #cbd5e1;
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    line-height: 1.8;
+    white-space: pre-line;
+  }
+  .chip-wrap { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
+  .chip {
+    background: #ecfeff;
+    color: #155e75;
+    border: 1px solid #a5f3fc;
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    user-select: none;
+  }
+  .chip:hover { background: #0891b2; color: #fff; border-color: #0891b2; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; }
+  th { background: #f8fafc; color: #334155; }
+  .chk-list { list-style: none; padding: 0; margin: 0; }
+  .chk-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 8px;
+    background: #f8fafc;
+    cursor: pointer;
+  }
+  .chk-list input { width: 18px; height: 18px; margin-top: 3px; cursor: pointer; }
+  .chk-done-banner {
+    display: none;
+    background: #dcfce7;
+    border: 2px solid #16a34a;
+    color: #14532d;
+    font-weight: 700;
+    text-align: center;
+    padding: 14px;
+    border-radius: 10px;
+    margin-top: 12px;
+    font-size: 16px;
+  }
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    background: #0f172a;
+    color: #fff;
+    padding: 10px 18px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.2);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    z-index: 999;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <h1>🎬 黑夜漫谈 · AI 新手手把手操作与改文全指南</h1>
+  <p>创作流程、文案提示词与逐格改稿示例</p>
+</div>
+
+<div class="nav-pills">
+  <a href="#part1">① 准备与开软件</a>
+  <a href="#part2">② 存漫画图+去白边</a>
+  <a href="#part3">③ 手把手指挥AI写稿</a>
+  <a href="#part4">④ 傻瓜式改文实操</a>
+  <a href="#part5">⑤ 转折词速查(点即复制)</a>
+  <a href="#part6">⑥ 交稿前打勾自检</a>
+</div>
+
+<div class="wrap">
+
+  <!-- PART 1 -->
+  <div class="section" id="part1">
+    <h2 class="sec-title"><span class="badge">第 1 步</span> 从大厅打开分集</h2>
+    <div class="step-card">
+      <p>首次安装请将 Windows 完整便携包解压到可写目录，双击「漫创工坊.exe」。已有 v1.1.0 的用户可从大厅侧栏检查更新。</p>
+      <p>在「作品库」选择作品和分集，或点「新建作品」。工作台左栏用于浏览、翻译和采集，右栏用于分镜与解说文案。</p>
+      <p>本指南配套的两份资料可随时打开或交给写作助手：<a href="script-sop.md">黑夜漫谈 AI 文案指令 SOP v1.3</a> · <a href="editing-handbook.md">新人改文手册与转折词速查</a>。</p>
+    </div>
+  </div>
+
+  <!-- PART 2 -->
+  <div class="section" id="part2">
+    <h2 class="sec-title"><span class="badge">第 2 步</span> 怎么把漫画存下来，变成干净无白边无文字的图？</h2>
+
+    <div class="step-card">
+      <h3>方式 A1（中文熟肉漫画）：一键「💾 存整话」直接喂 AI（最省事！）</h3>
+      <ul>
+        <li>在漫创工坊<b>左半边浏览器</b>打开中文漫画那一话，<b>不用自己手动滑到底</b>！</li>
+        <li>按 <span class="kbd">F6</span> 或点「存整话」。程序会预滚网页加载漫画，再保存可取得的图片，导出目录会复制到剪贴板。</li>
+        <li>本地写作助手可直接读取目录；使用在线服务时，从该目录选取读图页或台词文件上传。</li>
+      </ul>
+    </div>
+
+    <div class="step-card" style="border-left-color:#059669;">
+      <h3>方式 A2（韩漫/外文生肉漫画）：一键「📤 译整话存给AI」（翻译+导出一步到位！）</h3>
+      <ul>
+        <li>在工作台左栏打开外文漫画章节，先在「翻译设置」配置本地 Ollama 或团队使用的云端服务，再点「译整话存给 AI」。</li>
+        <li>导出目录中有 4 项主要内容：<b>01_原图</b>（干净留着做分镜）+ <b>02_译文版图</b>（已烧录高清中文）+ <b>03_AI读图页</b> + <b>04_整话台词译文.txt</b>；</li>
+        <li>已翻译的章节可以复用译文。把译文图、读图页或台词文件提供给写作助手即可。</li>
+      </ul>
+    </div>
+
+    <div class="step-card">
+      <h3>方式 B：想自己手动截图入表（也很快）</h3>
+      <ul>
+        <li>按键盘 <span class="kbd">F3</span> 开启<b>智能吸格点截</b>，鼠标移到哪一格，绿框自动吸边，左键点一下直接入右侧分镜表（按住 <span class="kbd">Shift</span> 可以连点好多格）；</li>
+        <li>想局部特写就按 <span class="kbd">F2</span> 自由框选截图；</li>
+        <li>在右侧点「去白边清气泡」，随后点击缩略图放大检查。按空格可对比处理前后的图，遇到残留可在预览中打开「局部擦字」。</li>
+      </ul>
+    </div>
+
+    <div class="tip-box">
+      <b>清理后逐格核对</b><br />
+      图片边缘应保全人物、标牌和画面内的文字；放大检查白底气泡是否残留文字或标点。
+    </div>
+  </div>
+
+  <!-- PART 3 -->
+  <div class="section" id="part3">
+    <h2 class="sec-title"><span class="badge">第 3 步</span> 零基础手把手：怎么一步一步指挥 AI 帮你干活？</h2>
+    <p style="margin-top:0;color:var(--muted);">把 AI 当成一个干活很快但需要你把关的“实习生”——<b>不用自己想怎么跟它说话，直接点下面绿色按钮一键复制发给它！</b></p>
+
+    <div class="step-card">
+      <h3>第 3.1 步：刚打开 Antigravity 新对话，先发【激活指令】（每个新窗口发 1 次）</h3>
+      <button class="copy-btn" onclick="copyText('p_init', this)">📋 一键复制【激活指令】</button>
+      <div class="prompt-box" id="p_init">请读取我随本条消息提供的两份资料：《黑夜漫谈 AI 文案指令 SOP v1.3》（script-sop.md）与《新人改文手册》（editing-handbook.md）。按其中的规范为本集编写解说。
+
+核心铁律（写每句前必查）：
+- 绝对 0 标点、第一人称「我」大白话、严禁 AI 味书面词；
+- 一行只写一个独立分句（一逗号一换行，绝不把两句话强行粘在一行，也绝不把 4~6 字成语拆成碎行）；
+- 1 张分镜图配 1~3 句为主（信息极大最多 4~5 句），上下句自然带转折衔接词；
+- 每次我发漫画文件夹路径给你，请自动切分筛选剧情图、去白边清白气泡（保留原图备份）并写入漫创工坊工程，同时导出内嵌图 HTML 审稿页给我看。
+
+读完后只回复「已就绪」，等我给你发今天的漫画。</div>
+      <div class="tip-box">从第 1 步打开两份资料，附到同一对话里。等写作助手确认已读取后，再发本集漫画。</div>
+    </div>
+
+    <div class="step-card">
+      <h3>第 3.2 步：把你刚用 F6 存好的漫画路径发给 AI，让它干活！</h3>
+      <button class="copy-btn" onclick="copyText('p_work', this)">📋 一键复制【派活指令】</button>
+      <div class="prompt-box" id="p_work">这是我刚存好的漫画文件夹路径：【把这里替换成你复制的文件夹路径】
+
+请帮我制作《【填漫画名】》第【填话数】话：
+1. 自动挑出有效剧情图（踢掉封面、广告和废边），用 V2 零误伤去纯白边+清白色对话框文字（保留原图备份）；
+2. 严格按 SOP v1.3 写一图一文口播初稿，一张图 1~3 句（信息多最多 4~5 句），绝对零标点、一逗号一换行、严禁把两句话粘在同一行；
+3. 上一话最后两句是：【把上一话最后两句贴这里，如果是第1话就删掉这行】；
+4. 做完直接导入我的漫创工坊软件，并给我生成图文对照 HTML 审稿页。</div>
+    </div>
+
+    <div class="step-card">
+      <h3>第 3.3 步：AI 写完后如果哪里不满意，直接复制下面【返工话术】让它重改！</h3>
+      <p style="margin:4px 0 10px;font-size:13.5px;color:var(--muted);">不要客气！发现哪条毛病就点对应的按钮发给 AI，它会秒改并自动刷新软件：</p>
+
+      <button class="copy-btn" onclick="copyText('p_fix1', this)">📋 话术1：两句话粘在一行了（断句不对）</button>
+      <div class="prompt-box" id="p_fix1">你断句没有断好，像第【X】格明显是两句话，你强行融合成了一行！记住全文没标点，需要打逗号换气的地方必须换行断开，请把整话全部重新检查断句并更新回软件。</div>
+
+      <button class="copy-btn" onclick="copyText('p_fix2', this)">📋 话术2：句子太像 AI / 书面语 / 废话多</button>
+      <div class="prompt-box" id="p_fix2">第【X】格到第【Y】格写得太书面了，像机器翻译，而且有点啰嗦。请全部改成真人聊天的口语大白话，删掉废话，该加转折词的地方顺滑衔接起来，改完更新回软件。</div>
+
+      <button class="copy-btn" onclick="copyText('p_fix3', this)">📋 话术3：图片还有白边 / 对话框还有残字</button>
+      <div class="prompt-box" id="p_fix3">我看了下软件里的图，第【X、Y】张图的对话框里还有残字（或者边缘还有白边），请帮我把这几张重新清干净并更新到软件里，记得保留原图备份。</div>
+    </div>
+  </div>
+
+  <!-- PART 4 -->
+  <div class="section" id="part4">
+    <h2 class="sec-title"><span class="badge badge-warn">第 4 步</span> 核心技能：傻瓜式 5 分钟人工改文教学（教你看懂好与坏！）</h2>
+    <p style="margin-top:0;"><b>记住：AI 帮你完成 80% 的苦力，最后 20% 决定能不能过老板的眼，全靠你按下面 4 招快速扫一遍！</b></p>
+
+    <h3>第 1 招：把两句话之间的配音气口断开</h3>
+    <div class="grid-2">
+      <div class="bad-box">
+        <h4>❌ 错在哪（强粘两句，喘不上气）</h4>
+        <div class="code-lines">屏幕上再次弹出失败提示我只能无奈叹气
+挑战了整整一晚上结果还是全都失败了</div>
+      </div>
+      <div class="good-box">
+        <h4>✅ 傻瓜改法（感觉该打逗号了，直接按回车！）</h4>
+        <div class="code-lines">屏幕上再次弹出了失败的提示
+我看着手机只能无奈地叹了口气
+整整挑战了一晚上
+结果还是全都以失败告终</div>
+      </div>
+    </div>
+
+    <h3>第 2 招：把孤立的短语补成顺口的完整分句</h3>
+    <div class="grid-2">
+      <div class="bad-box">
+        <h4>❌ 错在哪（碎得像查字典 + 照抄台词）</h4>
+        <div class="code-lines">脸色发白
+慌慌张张劝我
+别去千万别过去会出事的
+我瞥了她一眼甩开她</div>
+      </div>
+      <div class="good-box">
+        <h4>✅ 傻瓜改法（把碎词补成顺嘴完整分句）</h4>
+        <div class="code-lines">她吓得脸色瞬间发白
+慌慌张张拉住我一个劲地劝阻
+让我千万别过去免得真出什么大事
+可我只是淡淡瞥了她一眼
+直接狠狠甩开了她的手</div>
+      </div>
+    </div>
+
+    <h3 style="color:#dc2626;margin:20px 0 6px;">🔥 第 3 招：一刀切掉「AI 书面腔与废话流水账」</h3>
+    <div class="grid-2">
+      <div class="bad-box">
+        <h4>❌ 烂稿原句（机器翻译腔 + 啰嗦）</h4>
+        <div class="code-lines">我下意识的向林羡鱼发出了提问
+你觉得我哥们怎么样
+他听到这话也感到十分疑惑
+不知道什么意思</div>
+      </div>
+      <div class="good-box">
+        <h4>✅ 傻瓜改法（想象你在跟朋友唠嗑）</h4>
+        <div class="code-lines">趁着酒劲我转头问林羡鱼觉得我哥们怎么样
+她听完满脑子问号
+压根没明白我这话到底想干嘛</div>
+      </div>
+    </div>
+
+    <h3 style="color:#0f766e;margin:20px 0 6px;">🔥 第 4 招：黑名单书面词「一眼替换速查表」（看到左边的词，立刻换成右边！）</h3>
+    <table>
+      <tr><th style="width:36%;">❌ 看到这些词必须删/换</th><th>✅ 直接替换成这些大白话</th></tr>
+      <tr><td><b>不仅如此</b></td><td>更离谱的是 / 而且 / 甚至</td></tr>
+      <tr><td><b>闻言</b></td><td>听到这话 / 一听这话</td></tr>
+      <tr><td><b>便</b>（随后便、于是便）</td><td>直接删掉，或换成 直接 / 立刻 / 干脆</td></tr>
+      <tr><td><b>竟是 / 宛如 / 仿佛</b></td><td>居然是 / 就像 / 活像 / 跟……一模一样</td></tr>
+      <tr><td><b>不禁 / 不由得 / 殊不知</b></td><td>忍不住 / 下意识 / 可他压根不知道 / 哪知道</td></tr>
+      <tr><td><b>嘴角勾起一抹冷笑</b></td><td>他冷笑一声 / 直接嗤笑出声 / 撇撇嘴满脸不屑</td></tr>
+      <tr><td><b>向 XX 发出提问 / 回复道</b></td><td>直接问他 / 追问他 / 直接回他 / 赶紧提醒</td></tr>
+      <tr><td><b>感到十分疑惑 / 十分气愤</b></td><td>满脑子问号 / 彻底懵了 / 直接气炸了</td></tr>
+    </table>
+  </div>
+
+  <!-- PART 5 -->
+  <div class="section" id="part5">
+    <h2 class="sec-title"><span class="badge">第 5 步</span> 改文卡壳了？老板高频转折词速查（点一下自动复制！）</h2>
+    <p style="margin-top:0;color:var(--muted);">如果发现连续 3 句话读起来干巴巴、没衔接，就在下面随便点一个最顺口的词塞进句首：</p>
+
+    <b>1. 反转 / 打脸最常用（爽文灵魂）</b>
+    <div class="chip-wrap">
+      <button type="button" class="chip" onclick="copyChip(this)">可下一秒</button>
+      <button type="button" class="chip" onclick="copyChip(this)">可就在这时</button>
+      <button type="button" class="chip" onclick="copyChip(this)">可让人没想到的是</button>
+      <button type="button" class="chip" onclick="copyChip(this)">谁知</button>
+      <button type="button" class="chip" onclick="copyChip(this)">没想到</button>
+      <button type="button" class="chip" onclick="copyChip(this)">万万没想到</button>
+      <button type="button" class="chip" onclick="copyChip(this)">结果</button>
+      <button type="button" class="chip" onclick="copyChip(this)">偏偏</button>
+      <button type="button" class="chip" onclick="copyChip(this)">不过</button>
+      <button type="button" class="chip" onclick="copyChip(this)">然而</button>
+    </div>
+
+    <b>2. 动作推进 / 打斗连招（防流水账）</b>
+    <div class="chip-wrap">
+      <button type="button" class="chip" onclick="copyChip(this)">下一秒</button>
+      <button type="button" class="chip" onclick="copyChip(this)">紧接着</button>
+      <button type="button" class="chip" onclick="copyChip(this)">随后</button>
+      <button type="button" class="chip" onclick="copyChip(this)">随即</button>
+      <button type="button" class="chip" onclick="copyChip(this)">话音刚落</button>
+      <button type="button" class="chip" onclick="copyChip(this)">话还没说完</button>
+      <button type="button" class="chip" onclick="copyChip(this)">随着</button>
+      <button type="button" class="chip" onclick="copyChip(this)">转眼间</button>
+      <button type="button" class="chip" onclick="copyChip(this)">没过多久</button>
+    </div>
+
+    <b>3. 切画面 / 人物反应（换图不跳戏）</b>
+    <div class="chip-wrap">
+      <button type="button" class="chip" onclick="copyChip(this)">只见</button>
+      <button type="button" class="chip" onclick="copyChip(this)">看到这一幕</button>
+      <button type="button" class="chip" onclick="copyChip(this)">一听这话</button>
+      <button type="button" class="chip" onclick="copyChip(this)">眼看</button>
+      <button type="button" class="chip" onclick="copyChip(this)">就在这时</button>
+      <button type="button" class="chip" onclick="copyChip(this)">另一边</button>
+      <button type="button" class="chip" onclick="copyChip(this)">与此同时</button>
+      <button type="button" class="chip" onclick="copyChip(this)">反观</button>
+    </div>
+
+    <b>4. 揭秘亮底牌 / 情绪加码</b>
+    <div class="chip-wrap">
+      <button type="button" class="chip" onclick="copyChip(this)">原来</button>
+      <button type="button" class="chip" onclick="copyChip(this)">要知道</button>
+      <button type="button" class="chip" onclick="copyChip(this)">怪不得</button>
+      <button type="button" class="chip" onclick="copyChip(this)">说白了</button>
+      <button type="button" class="chip" onclick="copyChip(this)">更离谱的是</button>
+      <button type="button" class="chip" onclick="copyChip(this)">关键是</button>
+      <button type="button" class="chip" onclick="copyChip(this)">甚至</button>
+      <button type="button" class="chip" onclick="copyChip(this)">就连</button>
+    </div>
+  </div>
+
+  <!-- PART 6 -->
+  <div class="section" id="part6">
+    <h2 class="sec-title"><span class="badge badge-red">第 6 步</span> 交稿前 2 分钟自检清单（全部打勾再发给老板！）</h2>
+    <ul class="chk-list" id="chkList">
+      <li onclick="toggleLi(this)"><input type="checkbox" onclick="event.stopPropagation();updateChk()" /><span><b>① 自己小声顺了一遍</b>：没有卡嘴、没有像念说明书的句子，听起来像跟朋友讲爽文。</span></li>
+      <li onclick="toggleLi(this)"><input type="checkbox" onclick="event.stopPropagation();updateChk()" /><span><b>② 检查了断句（最重要！）</b>：没有把两句话强行粘在一行（需要打逗号换气的地方全已回车断开），也没有 4 字碎词单占一行。</span></li>
+      <li onclick="toggleLi(this)"><input type="checkbox" onclick="event.stopPropagation();updateChk()" /><span><b>③ 清零了标点与黑名单词</b>：全文 0 逗号 0 句号 0 问号，没有「不仅如此 / 闻言 / 便 / 感到十分 / 发出提问」。</span></li>
+      <li onclick="toggleLi(this)"><input type="checkbox" onclick="event.stopPropagation();updateChk()" /><span><b>④ 检查了每张图片</b>：没有外侧大白边，白色对话框里没有残留汉字、省略号或感叹号，也没切到人物脑袋。</span></li>
+      <li onclick="toggleLi(this)"><input type="checkbox" onclick="event.stopPropagation();updateChk()" /><span><b>⑤ 导出了交接包</b>：在工作台点击 <b>「导出交接包」</b>，把生成的 <code>.zip</code> 发给老板审稿！</span></li>
+    </ul>
+    <div class="chk-done-banner" id="doneBanner">🎉 全部 5 项验收通过！现在可以放心把交接包发给老板了！</div>
+  </div>
+
+</div>
+
+<div class="toast" id="toast">已复制到剪贴板！</div>
+
+<script>
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 1800);
+}
+function copyText(id, btn) {
+  const txt = document.getElementById(id).innerText;
+  navigator.clipboard.writeText(txt).then(() => {
+    const old = btn.innerText;
+    btn.classList.add('copied');
+    btn.innerText = '✅ 已复制，快去粘贴发给 AI！';
+    showToast('已复制指令到剪贴板！');
+    setTimeout(() => { btn.classList.remove('copied'); btn.innerText = old; }, 2000);
+  }).catch(() => showToast('请选中下方指令文字，按 Ctrl+C 复制'));
+}
+function copyChip(el) {
+  navigator.clipboard.writeText(el.innerText).then(() => showToast('已复制转折词：' + el.innerText)).catch(() => showToast('请选中转折词，按 Ctrl+C 复制'));
+}
+function toggleLi(li) {
+  const cb = li.querySelector('input[type=checkbox]');
+  cb.checked = !cb.checked;
+  updateChk();
+}
+function updateChk() {
+  const cbs = document.querySelectorAll('#chkList input[type=checkbox]');
+  const allOk = Array.from(cbs).every(c => c.checked);
+  document.getElementById('doneBanner').style.display = allOk ? 'block' : 'none';
+}
+</script>
+</body>
+</html>

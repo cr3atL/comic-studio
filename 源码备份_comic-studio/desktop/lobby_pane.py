@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from comicstudio_version import APP_VERSION
-from config import load_settings, save_settings
+from config import BASE_DIR, IS_FROZEN, load_settings, save_settings
 from desktop.ui_icons import make_icon, make_pixmap
 from engines.project_store import (
     archive_projects, create_project, list_projects, project_edit_time, rename_episode,
@@ -518,6 +518,7 @@ class LobbyPane(QWidget):
             ("图像处理", self._standalone_desensitize),
             ("翻译设置", self._open_translator_settings),
             ("剪映草稿目录", self._configure_jianying_dir),
+            ("文案与改稿指南", self._open_writing_guide),
         ))
         nav.addWidget(self.tools_button)
         nav.addStretch()
@@ -681,6 +682,12 @@ class LobbyPane(QWidget):
     def _open_data_dir(self):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(self.cfg["data_dir"])):
             QMessageBox.warning(self, "无法打开数据目录", self.cfg["data_dir"])
+
+    def _open_writing_guide(self):
+        directory = "_internal" if IS_FROZEN else "docs"
+        guide = Path(BASE_DIR) / directory / "writing" / "index.html"
+        if not guide.is_file() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide))):
+            QMessageBox.warning(self, "无法打开文案指南", str(guide))
 
     def _update_clicked(self):
         if self._can_install:

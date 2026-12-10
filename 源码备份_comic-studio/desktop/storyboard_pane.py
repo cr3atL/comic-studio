@@ -11,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QRectF, Qt, QThread, QTimer, pyqtSignal, QSize
-from PyQt6.QtGui import QKeySequence, QPixmap, QAction, QPainter, QPen, QColor, QCursor, QTextCursor
+from PyQt6.QtGui import QKeySequence, QPixmap, QAction, QPainter, QPen, QColor, QCursor, QTextCursor, QIcon
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -44,6 +44,7 @@ from config import load_settings, write_json_atomic
 from diagnostics import LOGGER
 from desktop.ai_workers import run_upscale, parse_srt_file
 from desktop.eraser_dialog import EraserDialog
+from desktop.panel_preview import PanelPreviewDialog
 from desktop.ui_icons import make_icon
 from engines.jianying import export_jianying_draft, export_jianying_pack, import_jianying_draft
 from engines.mp4_exporter import panel_duration, export_mp4_video, export_srt_file, generate_cover_image
@@ -209,6 +210,7 @@ class _FocusPreview(QLabel):
 
 class _PanelRowWidget(QFrame):
     selected = pyqtSignal(str)
+    request_preview = pyqtSignal(str)
     insert_below = pyqtSignal(str)
     delete_row = pyqtSignal(str)
     move_row = pyqtSignal(str, int)
@@ -288,11 +290,13 @@ class _PanelRowWidget(QFrame):
         img_lay.setContentsMargins(4, 4, 4, 4)
         img_lay.setSpacing(4)
 
-        self.lbl_thumb = QLabel()
-        self.lbl_thumb.setToolTip("F3 吸格 · F2 框选 · Ctrl+V 粘贴")
-        self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_thumb = QPushButton()
+        self.lbl_thumb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.lbl_thumb.clicked.connect(self._open_thumbnail)
         self.lbl_thumb.setStyleSheet(
-            "background:#eef2f6;color:#475569;font-size:12px;border:none;border-radius:6px;"
+            "QPushButton{background:#eef2f6;color:#475569;font-size:12px;border:1px solid transparent;"
+            "border-radius:6px;padding:0;}"
+            "QPushButton:focus{border-color:#2563eb;}"
         )
         img_lay.addWidget(self.lbl_thumb, 1)
 
@@ -511,28 +515,37 @@ class _PanelRowWidget(QFrame):
         self.panel["text"] = self.txt_script.toPlainText()
         self.text_edited.emit(self.panel_id)
 
+    def _open_thumbnail(self):
+        self.selected.emit(self.panel_id)
+        if not self.lbl_thumb.icon().isNull():
+            self.request_preview.emit(self.panel_id)
+
     def refresh_thumb(self):
         ip = self.panel.get("image_path")
+        thumbnail = QPixmap()
         if ip and os.path.isfile(ip):
             try:
                 st = os.stat(ip)
                 cache_key = (ip, st.st_mtime_ns, st.st_size)
             except OSError:
                 cache_key = None
-            if cache_key and cache_key in _THUMB_CACHE:
-                self.lbl_thumb.setPixmap(_THUMB_CACHE[cache_key])
-                return
-            pm = QPixmap(ip)
-            if not pm.isNull():
-                scaled = pm.scaled(150, 124, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-                if cache_key:
+            thumbnail = _THUMB_CACHE.get(cache_key)
+            if thumbnail is None:
+                image = QPixmap(ip)
+                thumbnail = image.scaled(150, 124, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation) if not image.isNull() else image
+                if cache_key and not thumbnail.isNull():
                     if len(_THUMB_CACHE) > 400:
                         _THUMB_CACHE.clear()
-                    _THUMB_CACHE[cache_key] = scaled
-                self.lbl_thumb.setPixmap(scaled)
-                return
-        self.lbl_thumb.setPixmap(QPixmap())
-        self.lbl_thumb.setText("待添加画面")
+                    _THUMB_CACHE[cache_key] = thumbnail
+        has_image = not thumbnail.isNull()
+        self.lbl_thumb.setIcon(QIcon(thumbnail) if has_image else QIcon())
+        if has_image:
+            self.lbl_thumb.setIconSize(thumbnail.size())
+        self.lbl_thumb.setText("" if has_image else "待添加画面")
+        self.lbl_thumb.setAccessibleName("预览分镜图片" if has_image else "选中未添加画面的分镜")
+        self.lbl_thumb.setToolTip("查看分镜大图" if has_image else "F3 吸格 · F2 框选 · Ctrl+V 粘贴")
+        self.lbl_thumb.setCursor(Qt.CursorShape.PointingHandCursor if has_image else Qt.CursorShape.ArrowCursor)
 
     def set_selected(self, is_sel):
         if getattr(self, "_is_sel_state", None) == is_sel:
@@ -1203,6 +1216,7 @@ class StoryboardPane(QWidget):
         rw.delete_row.connect(self._delete_row)
         rw.move_row.connect(self._move_row)
         rw.request_snip.connect(self._snip_for_row)
+        rw.request_preview.connect(self._preview_row)
         rw.request_erase.connect(self._erase_row)
         rw.request_upscale.connect(self._upscale_single_row)
         rw.request_revert.connect(self._revert_row)
@@ -1626,24 +1640,39 @@ class StoryboardPane(QWidget):
         self._rebuild_rows()
         return True
 
-    def _erase_row(self, pid):
+    def _preview_row(self, pid):
+        if self.has_running_task():
+            return
+        ids = [p["id"] for p in self.project["panels"] if os.path.isfile(p.get("image_path") or "")]
+        if pid not in ids:
+            return
+        dialog = PanelPreviewDialog(ids, pid, self._find_panel, self._proj_dir(self.project["id"]),
+                                    self._erase_row, self)
+        dialog.exec()
+        dialog.deleteLater()
+
+    def _erase_row(self, pid, *, parent=None):
+        parent = parent if parent is not None else self
         _, panel = self._find_panel(pid)
         if not panel or not os.path.isfile(panel.get("image_path") or ""):
-            QMessageBox.information(self, "提示", "该行还没有截图")
-            return
+            QMessageBox.information(parent, "提示", "该行还没有截图")
+            return False
         src = Path(panel["image_path"])
-        path = self._image_version_path(src.suffix)
+        path = None
         try:
+            path = self._image_version_path(src.suffix)
             shutil.copy2(src, path)
-            dlg = EraserDialog(str(path), self)
+            dlg = EraserDialog(str(path), parent)
             dlg.exec()
-            if dlg.applied:
-                self._apply_image_versions({pid: (path, panel.get("upscaled", False))}, "擦除图片")
-            else:
-                path.unlink(missing_ok=True)
+            applied = dlg.applied
+            dlg.deleteLater()
+            if applied:
+                return self._apply_image_versions({pid: (path, panel.get("upscaled", False))}, "擦除图片")
         except OSError as exc:
+            QMessageBox.critical(parent, "图片擦除失败", str(exc))
+        if path is not None:
             path.unlink(missing_ok=True)
-            QMessageBox.critical(self, "图片擦除失败", str(exc))
+        return False
 
     def _run_image_edits(self, targets, label, operation, model=None, scale=4):
         versions = {}
@@ -1759,12 +1788,10 @@ class StoryboardPane(QWidget):
 
         ans = QMessageBox.question(
             self,
-            "一键去纯白边 + 清空白色对话框",
-            f"将对当前项目的 {len(all_imgs)} 张分镜图执行 V2 零误伤清理：\n"
-            f"• 先清空整颗白底对话框内文字/标点（不碰牌匾、彩色画面和 UI）\n"
-            f"• 再裁掉连续纯白的画框外缘，保留带有线条和文字的边缘\n"
-            f"• 自动保留每张原图备份，随时可点「原」一键恢复\n\n"
-            f"确定开始？",
+            "去白边清气泡",
+            f"清理当前工程的 {len(all_imgs)} 张分镜图？\n\n"
+            "会清空白底气泡里的文字，裁去纯白画框边缘及底部被白带隔开的独立小字。\n"
+            "原图会保留，可用撤销或点「原」恢复。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:

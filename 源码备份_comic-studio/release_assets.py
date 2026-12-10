@@ -54,10 +54,13 @@ def write_zip(target, paths, extra=None):
             archive.writestr(name, data)
 
 
-def build(directory, output, key, version, notes, source_commit, components=()):
+def build(directory, output, key, version, notes, source_commit, components=(), *, guide_dir=None):
     if not key.has_private() or key.size_in_bits() < 3072:
         raise ValueError("签名需要 RSA-3072 或更高位数的发布密钥。")
     files = {APP: safe_path(directory / APP)}
+    if guide_dir is not None:
+        for name in ("index.html", "script-sop.md", "editing-handbook.md"):
+            files[f"_internal/writing/{name}"] = safe_path(guide_dir / name)
     for name in components:
         if not managed(name) or name in files:
             raise ValueError(f"无效或重复的官方组件 {name}")
@@ -132,4 +135,5 @@ if __name__ == "__main__":
     key = RSA.import_key(key_data, passphrase=password)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, encoding="ascii").strip()
     build(args.program.absolute(), args.output.absolute(), key, APP_VERSION, release_notes(), head,
-          json.loads(args.components.read_bytes()) if args.components else ())
+          json.loads(args.components.read_bytes()) if args.components else (),
+          guide_dir=ROOT / "docs" / "writing")

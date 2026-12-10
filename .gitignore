@@ -5,6 +5,13 @@
 !/README.md
 !/requirements.txt
 !/诊断模式启动.bat
+!/docs/
+/docs/*
+!/docs/writing/
+/docs/writing/*
+!/docs/writing/index.html
+!/docs/writing/script-sop.md
+!/docs/writing/editing-handbook.md
 
 !/assets/
 /assets/*

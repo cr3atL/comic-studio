@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import subprocess
+import time
 import zlib
 import numpy as np
 from PIL import Image
@@ -286,6 +287,17 @@ _JS_INSPECT_PAGE = r"""
 })();
 """.replace("__CAPTURE_BOUNDS__", _JS_CAPTURE_BOUNDS)
 
+_JS_IMAGE_PENDING = r"""
+(function(im) {
+  var src = im.currentSrc || im.src || '';
+  if (!src || !im.complete || im.naturalWidth <= 2) return true;
+  var lazy = im.dataset.src || im.dataset.original || im.dataset.lazySrc;
+  if (!lazy || im.naturalWidth >= 180) return false;
+  try { return new URL(lazy, im.baseURI).href !== src; }
+  catch (e) { return false; }
+})
+"""
+
 _JS_CHECK_IMAGES = r"""
 (function(safeTop, safeBottom, capture) {
   var pending = 0, visible = 0;
@@ -301,15 +313,14 @@ _JS_CHECK_IMAGES = r"""
       if (r.bottom < safeTop - 40 || r.top > safeBottom + 40) continue;
       if (r.width < 120 && r.height < 120) continue;
       visible++;
-      var src = im.currentSrc || im.src || '';
-      if (!src || !im.complete || im.naturalWidth <= 2) {
+      if (__IMAGE_PENDING__(im)) {
         pending++;
       }
     }
   } catch (e) {}
   return {pending: pending, visible: visible, captureBottom: bottom};
 })
-""".replace("__CAPTURE_BOUNDS__", _JS_CAPTURE_BOUNDS)
+""".replace("__CAPTURE_BOUNDS__", _JS_CAPTURE_BOUNDS).replace("__IMAGE_PENDING__", _JS_IMAGE_PENDING)
 
 _JS_SCROLL_BY = r"""
 (function(stepPx) {
@@ -523,8 +534,8 @@ _JS_KANFAN_RENDER = r"""
 """
 
 
-_JS_EXTRACT_DOM_IMGS_FOR_OCR = r"""
-(function(colLeft, colRight, hasCol) {
+_JS_CHAPTER_IMAGES = r"""
+(function(colLeft, colRight, hasCol, copyPixels) {
   var el = window.__csScroller || document.scrollingElement || document.documentElement || document.body;
   var isDoc = (window.__csScrollerIsDoc !== false);
   var anchorX = 0, anchorY = 0;
@@ -545,39 +556,62 @@ _JS_EXTRACT_DOM_IMGS_FOR_OCR = r"""
   var imgs = document.querySelectorAll('img');
   var out = [];
   var pending = 0;
-  var tainted = 0;
-  for (var i = 0; i < imgs.length && out.length < 180; i++) {
+  for (var i = 0; i < imgs.length; i++) {
     var im = imgs[i];
     var r = im.getBoundingClientRect();
-    if (r.width < 260 || r.height < 140) continue;
-    if (hasCol && (r.right < colLeft + 40 || r.left > colRight - 40)) continue;
-    if (!im.complete || im.naturalWidth < 180 || im.naturalHeight < 100) {
+    if (r.width < Math.min(300, innerWidth * 0.55) || r.height < 60) continue;
+    if (hasCol ? (r.right < colLeft + 40 || r.left > colRight - 40)
+               : (r.right <= innerWidth * 0.25 || r.left >= innerWidth * 0.75)) continue;
+    if (__IMAGE_PENDING__(im) || im.naturalWidth < 180 || im.naturalHeight < 40) {
       pending++;
       continue;
     }
     try {
-      var c = document.createElement('canvas');
-      var maxW = 1000;
-      var sc = im.naturalWidth > maxW ? (maxW / im.naturalWidth) : 1.0;
-      c.width = Math.max(1, Math.round(im.naturalWidth * sc));
-      c.height = Math.max(1, Math.round(im.naturalHeight * sc));
-      var ctx = c.getContext('2d');
-      ctx.drawImage(im, 0, 0, c.width, c.height);
-      var b64 = c.toDataURL('image/jpeg', 0.88);
+      var url = im.currentSrc || im.src;
+      if (copyPixels && url && !url.startsWith('data:')) {
+        var c = document.createElement('canvas');
+        c.width = im.naturalWidth;
+        c.height = im.naturalHeight;
+        c.getContext('2d').drawImage(im, 0, 0);
+        url = c.toDataURL();
+      }
+      if (!url || url === 'data:,') {
+        pending++;
+        continue;
+      }
       out.push({
         x: anchorX + r.left,
         y: anchorY + r.top,
         w: r.width,
         h: r.height,
-        dataUrl: b64
+        url: url
       });
     } catch (e) {
-      tainted++;
+      pending++;
     }
   }
-  return {isDoc: isDoc, items: out, pending: pending, tainted: tainted};
+  return {isDoc: isDoc, items: out, pending: pending};
 })
-"""
+""".replace("__IMAGE_PENDING__", _JS_IMAGE_PENDING)
+
+
+def _read_chapter_image(url, connection):
+    if url.startswith("data:") and ";base64," in url:
+        return base64.b64decode(url.split(",", 1)[1], validate=True)
+    if connection is not None:
+        pipe, session, frame, _ = connection
+        resource = pipe.call("Page.getResourceContent", {"frameId": frame, "url": url}, session)
+        if resource.get("base64Encoded"):
+            return base64.b64decode(resource["content"], validate=True)
+    raise ValueError("无法读取漫画原图")
+
+
+def _check_chapter_resource_context(connection):
+    if connection is not None:
+        pipe, session, frame, loader = connection
+        current = pipe.call("Page.getFrameTree", session=session)["frameTree"]["frame"]
+        if (current["id"], current.get("loaderId")) != (frame, loader):
+            raise OSError("漫画页面已更换")
 
 
 class _KanfanTranslateWorker(QThread):
@@ -604,13 +638,15 @@ class _KanfanChapterBatchWorker(QThread):
     """🚀 整话极速离线流式翻译线程：本地 C++ OCR 扫完后，每 20 格一批流式回调铺上页面！"""
     status_update = pyqtSignal(str)
     batch_ready = pyqtSignal(list, int, int)
+    originals_unavailable = pyqtSignal()
     finished_ok = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, entries, cfg):
+    def __init__(self, entries, cfg, connection=None):
         super().__init__()
         self.entries = entries
         self.cfg = dict(cfg)
+        self.connection = connection
         self._stop_flag = False
 
     def request_stop(self):
@@ -619,18 +655,67 @@ class _KanfanChapterBatchWorker(QThread):
     def run(self):
         LOGGER.info("Chapter translation started; image_count=%d", len(self.entries))
         try:
-            res = translate_chapter_images_fast(
-                self.entries,
-                self.cfg,
-                on_batch_ready=lambda items, done, tot: self.batch_ready.emit(items, done, tot),
-                on_status=lambda msg: self.status_update.emit(msg),
-                should_stop=lambda: self._stop_flag,
-                batch_size=20,
-            )
-            self.finished_ok.emit(res)
+            if self.entries and "url" in self.entries[0]:
+                try:
+                    _check_chapter_resource_context(self.connection)
+                    originals = []
+                    for entry in self.entries:
+                        if self._stop_flag:
+                            return
+                        raw = _read_chapter_image(entry["url"], self.connection)
+                        with Image.open(io.BytesIO(raw)) as im:
+                            originals.append({**entry, "pil": im.copy()})
+                    _check_chapter_resource_context(self.connection)
+                    self.entries = originals
+                except (KeyError, OSError, ValueError):
+                    if not self._stop_flag:
+                        self.originals_unavailable.emit()
+                    return
+            if (self.cfg.get("kind") or "local_fast").lower() == "local_fast":
+                res = translate_chapter_images_fast(
+                    self.entries, self.cfg, on_batch_ready=self.batch_ready.emit,
+                    on_status=self.status_update.emit, should_stop=lambda: self._stop_flag, batch_size=10,
+                )
+            else:
+                res = self._translate_with_vision()
+            if not self._stop_flag:
+                local = res.pop("entries_bubbles", {})
+                res["packed_entries"] = [{**{key: ent[key] for key in ("pil", "x", "y", "w", "h")},
+                                          "bubbles": local.get(i, [])}
+                                         for i, ent in enumerate(self.entries)]
+                self.finished_ok.emit(res)
         except Exception as e:
             LOGGER.exception("Chapter translation failed")
             self.failed.emit(str(e))
+
+    def _translate_with_vision(self):
+        started = time.monotonic()
+        local = {}
+        context = []
+        done = 0
+        for idx, entry in enumerate(self.entries):
+            if self._stop_flag:
+                break
+            self.status_update.emit(f"正在翻译第 {idx + 1}/{len(self.entries)} 张")
+            image = entry["pil"]
+            res = translate_manhwa_image(image, self.cfg, context_lines=context[-10:])
+            page_boxes = []
+            local[idx] = pixel_boxes = []
+            for bubble in res.get("bubbles") or []:
+                zh = (bubble.get("zh") or "").strip()
+                if not zh:
+                    continue
+                x, y = bubble["left"] / 1000, bubble["top"] / 1000
+                w = (bubble["right"] - bubble["left"]) / 1000
+                h = (bubble["bottom"] - bubble["top"]) / 1000
+                pixel_boxes.append({**bubble, "lx": x * image.width, "ly": y * image.height,
+                                    "lw": w * image.width, "lh": h * image.height})
+                page_boxes.append({**bubble, "x": entry["x"] + x * entry["w"], "y": entry["y"] + y * entry["h"],
+                                   "w": w * entry["w"], "h": h * entry["h"]})
+                context.append(zh)
+            done += len(page_boxes)
+            self.batch_ready.emit(page_boxes, done, done)
+        return {"entries_bubbles": local, "total_bubbles": done, "elapsed_sec": round(time.monotonic() - started, 2)}
 
 
 class _ChapterExportWorker(QThread):
@@ -674,23 +759,27 @@ class _ChapterExportWorker(QThread):
                 )
                 self.finished_ok.emit(res)
             elif self.mode == "chrome_images":
-                pipe, session, frame_id, urls = self.payload
+                connection, urls = self.payload
                 paths = []
                 try:
+                    _check_chapter_resource_context(connection)
                     for i, url in enumerate(urls):
-                        resource = pipe.call("Page.getResourceContent", {"frameId": frame_id, "url": url}, session)
-                        if not resource.get("base64Encoded"):
-                            raise ValueError("Chrome 未返回原始图像")
                         path = Path(self.cleanup_dir) / str(i)
-                        path.write_bytes(base64.b64decode(resource["content"], validate=True))
+                        path.write_bytes(_read_chapter_image(url, connection))
                         with Image.open(path) as img:
                             img.verify()
                         paths.append(path)
+                    _check_chapter_resource_context(connection)
                 except (KeyError, OSError, ValueError):
                     self.need_scroll_fallback.emit("Chrome 中的原图未齐，改用滚屏存整话")
                     return
                 self.finished_ok.emit(export_chapter_package_from_images(
                     paths, self.output_root, self.chapter_title, self.source_url, mode=self.mode))
+            elif self.mode == "translated_ai":
+                from engines.chapter_exporter import export_translated_chapter_for_ai
+
+                self.finished_ok.emit(export_translated_chapter_for_ai(
+                    self.payload, self.output_root, self.chapter_title, self.source_url))
             elif self.mode == "local_images":
                 res = export_chapter_package_from_images(
                     self.payload,
@@ -1339,7 +1428,10 @@ class BrowserPane(QWidget):
         self._export_cfg_file = str(prefs / "chapter_export_cfg.json")
         self._export_dir = self._load_export_dir()
         self._ch_export_busy = False
+        self._chapter_preload = None
+        self._translated_chapter = None
         self._ch_export_worker = None
+        self._ch_export_origin = None
         self._ch_save_ctx = None
         self._ch_save_timeout = QTimer(self)
         self._ch_save_timeout.setSingleShot(True)
@@ -1365,15 +1457,13 @@ class BrowserPane(QWidget):
 
         # 🚀 一键译整话状态（支持极速批量流水线与传统逐屏模式）
         self._kf_chap_active = False
-        self._kf_chap_view = None
-        self._kf_chap_url = ""
+        self._kf_chap_job = None
         self._kf_chap_start_y = 0.0
         self._kf_chap_meta = {}
         self._kf_chap_screens = 0
         self._kf_chap_bubbles = 0
         self._kf_chap_img_wait_ms = 0
         self._kf_chap_max_screens = 75
-        self._kf_chap_consec_err = 0
         self._kf_chap_fast_entries = []
         self._kf_chap_is_doc = True
         self._kf_chap_batch_worker = None
@@ -1519,6 +1609,13 @@ class BrowserPane(QWidget):
         self.btn_kanfan_chapter.setToolTip("一键并发翻译整话所有外文气泡，译完自动回顶看熟肉")
         self.btn_kanfan_chapter.clicked.connect(lambda: self.start_kanfan_chapter(None))
 
+        self.btn_kanfan_export_ai = QPushButton(" 译整话存给 AI")
+        self.btn_kanfan_export_ai.setIcon(make_icon("upload", "#4338ca", 13, 1.9))
+        self.btn_kanfan_export_ai.setIconSize(QSize(13, 13))
+        self.btn_kanfan_export_ai.setFixedHeight(25)
+        self.btn_kanfan_export_ai.setToolTip("导出原图、译文图、AI 读图页和中文台词")
+        self.btn_kanfan_export_ai.clicked.connect(self.start_translate_and_export_ai)
+
         self.btn_kanfan_vis = QPushButton(" 译文:显")
         self.btn_kanfan_vis.setIcon(make_icon("eye", "#475569", 13, 1.8))
         self.btn_kanfan_vis.setIconSize(QSize(13, 13))
@@ -1551,6 +1648,7 @@ class BrowserPane(QWidget):
         kf_lay.addWidget(self.btn_kanfan_toggle)
         kf_lay.addWidget(self.btn_kanfan_once)
         kf_lay.addWidget(self.btn_kanfan_chapter)
+        kf_lay.addWidget(self.btn_kanfan_export_ai)
         kf_lay.addWidget(self.btn_kanfan_vis)
         kf_lay.addWidget(self.btn_kanfan_clear)
         kf_lay.addWidget(self.btn_kanfan_cfg)
@@ -1569,7 +1667,7 @@ class BrowserPane(QWidget):
         self.btn_stop_kf_chap = QPushButton("⏹ 停止并回到开头")
         self.btn_stop_kf_chap.setFixedHeight(24)
         self.btn_stop_kf_chap.setProperty("activityAction", "stop")
-        self.btn_stop_kf_chap.clicked.connect(lambda: self.stop_kanfan_chapter(return_to_start=True, finished=False))
+        self.btn_stop_kf_chap.clicked.connect(self._stop_translation_at_current_screen)
         kcb_lay.addWidget(self.lbl_kf_chap_progress, 1)
         kcb_lay.addWidget(self.btn_stop_kf_chap)
         self.kf_chap_banner.hide()
@@ -1745,6 +1843,7 @@ class BrowserPane(QWidget):
             page = _ComicWebPage(self.profile, self, view)
             view.setPage(page)
         view._workspace_loaded = False
+        view._chapter_document = object()
         view._restore_pending = False
         view._workspace_record = {}
         idx = self.tabs.addTab(view, "加载中...")
@@ -1810,10 +1909,12 @@ class BrowserPane(QWidget):
         if self._workspace_closed:
             return
         self._workspace_closed = True
+        self._translated_chapter = None
         self._kanfan_watch_timer.stop()
         self._ch_save_timeout.stop()
         self._kanfan_enabled = False
         self.cancel_active_capture_if_any()
+        self._cancel_chapter_html_save()
         for idx in reversed(range(self.tabs.count())):
             self._dispose_tab(idx)
         if self.chrome:
@@ -1880,12 +1981,14 @@ class BrowserPane(QWidget):
                 self.lbl_kanfan_status.setText("点击「设置」配置本机 Ollama 或云端 Key")
 
     def reload_translator_settings(self):
+        self._translated_chapter = None
         self._kanfan_cfg = load_translator_config(self._data_dir)
         self._refresh_kanfan_ui()
 
     def open_translator_settings(self):
         dlg = TranslatorSettingsDialog(self._kanfan_cfg, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._translated_chapter = None
             self._kanfan_cfg = save_translator_config(self._data_dir, dlg.build_config())
             self._refresh_kanfan_ui()
             self.status_message.emit(f"🌐 看翻翻译引擎已更新：{self._kanfan_cfg.get('model')}")
@@ -1929,6 +2032,8 @@ class BrowserPane(QWidget):
     def clear_kanfan_overlays(self):
         w = self.tabs.currentWidget()
         if isinstance(w, WEB_VIEWS):
+            if self._cached_translation(w):
+                self._translated_chapter = None
             url = w.url().toString()
             self._kanfan_bands_by_url.pop(url, None)
             w.page().runJavaScript(_JS_KANFAN_CLEAR)
@@ -1938,6 +2043,7 @@ class BrowserPane(QWidget):
 
     def _on_web_load_started(self, view):
         view._workspace_loaded = False
+        self._chapter_document_left(view)
         if view is self.tabs.currentWidget():
             self.load_bar.setValue(8)
             self.load_bar.show()
@@ -2058,7 +2164,7 @@ class BrowserPane(QWidget):
 
     def translate_current_screen(self, force=True):
         """对当前左侧网页视口执行一次高精度视觉翻译，并将中文气泡精准覆盖到对应页面坐标。"""
-        if self._kanfan_busy or self._scroll_active:
+        if self._kanfan_busy or self._scroll_active or self._kf_chap_active or self._ch_export_busy:
             return
         w = self.tabs.currentWidget()
         if not isinstance(w, WEB_VIEWS):
@@ -2208,26 +2314,11 @@ class BrowserPane(QWidget):
         self._kanfan_finish_busy(msg)
         self.status_message.emit(f"🌐 漫创看翻：{msg}（悬停中文气泡可查看原文，双击单条可隐藏）")
 
-        if self._kf_chap_active and self._kf_chap_view is view and self._kf_chap_url == url:
-            self._kf_chap_screens += 1
-            self._kf_chap_bubbles += len(render_items)
-            self._kf_chap_consec_err = 0
-            self._kf_chap_advance_scroll(ctx)
-
     def _on_kanfan_error(self, req_id, err):
         ctx = self._kanfan_req_ctx.pop(req_id, None)
         short = str(err).replace("\n", " ")[:64]
         self._kanfan_finish_busy(f"❌ 翻译失败：{short}")
         self.status_message.emit(f"❌ 漫创看翻出错：{err}")
-
-        if self._kf_chap_active:
-            self._kf_chap_consec_err += 1
-            if self._kf_chap_consec_err >= 3 or ctx is None:
-                self.stop_kanfan_chapter(return_to_start=False, finished=False)
-                QMessageBox.warning(self, "整话翻译已暂停", f"连续 3 屏翻译失败，已自动停止：\n{err}")
-            else:
-                self._kf_chap_screens += 1
-                self._kf_chap_advance_scroll(ctx)
 
     def _kanfan_finish_busy(self, status_text=None):
         self._kanfan_busy = False
@@ -2238,406 +2329,314 @@ class BrowserPane(QWidget):
         else:
             self._refresh_kanfan_ui()
 
-    # ---------- 🚀 一键译整话（全章自动滚屏 + 逐屏高精度覆盖翻译 + 自动回顶） ----------
-    def start_kanfan_chapter(self, from_top=None):
+    def _cached_translation(self, view):
+        cached = self._translated_chapter
+        if cached and cached["view"] is view and view.url().toString() == cached["url"]:
+            return cached
+        return None
+
+    def _export_chapter_translation(self, cached):
+        self._launch_chapter_export_worker(
+            "translated_ai", cached["entries"], cached["title"], cached["url"], origin=cached["view"])
+
+    def start_translate_and_export_ai(self):
+        if self.has_running_task():
+            self.status_message.emit("请等待当前采集、翻译或保存任务完成。")
+            return
+        view = self.tabs.currentWidget()
+        cached = self._cached_translation(view)
+        if cached:
+            self._export_chapter_translation(cached)
+        else:
+            self.start_kanfan_chapter(from_top=True, auto_export=True)
+
+    def start_kanfan_chapter(self, from_top=None, *, auto_export=False):
         if self._kf_chap_active:
-            self.stop_kanfan_chapter(return_to_start=True, finished=False)
+            self._stop_translation_at_current_screen()
             return
-        if self._scroll_active or self._kanfan_busy:
-            QMessageBox.information(self, "提示", "当前有正在进行的滚屏或翻译任务，请稍候完成后再试。")
+        if self.has_running_task():
+            self.status_message.emit("请等待当前采集、翻译或保存任务完成。")
             return
-        w = self.tabs.currentWidget()
-        if not isinstance(w, WEB_VIEWS):
-            QMessageBox.information(self, "提示", "请先在左侧浏览器打开要翻译的生肉漫画章节网页。")
+        view = self.tabs.currentWidget()
+        if not isinstance(view, WEB_VIEWS):
+            QMessageBox.information(self, "译整话", "请先打开要翻译的漫画网页。")
             return
         if not self._kanfan_is_configured():
-            ok = self.open_translator_settings()
-            if not ok or not self._kanfan_is_configured():
+            if not self.open_translator_settings() or not self._kanfan_is_configured():
                 return
+        if not view._workspace_loaded or self.tabs.currentWidget() is not view:
+            self.status_message.emit("请在章节加载完成后重试。")
+            return
 
-        def _on_inspect(meta):
+        job = self._kf_chap_job = {"view": view, "url": view.url().toString(), "auto_export": auto_export}
+        self._kf_chap_active = True
+        self._kf_chap_screens = 0
+        self._kf_chap_bubbles = 0
+        self._kf_chap_fast_entries = []
+        self._kf_chap_start_y = None
+        self.btn_kanfan_chapter.setText(" 停止译整话")
+        for btn in (self.btn_kanfan_once, self.btn_kanfan_export_ai, self.btn_autoscroll,
+                    self.btn_save_chapter, self.btn_snip, self.btn_snap, self.btn_kanfan_clear, self.btn_kanfan_cfg):
+            btn.setEnabled(False)
+        self.lbl_kf_chap_progress.setText("正在识别章节")
+        self.kf_chap_banner.show()
+
+        def inspected(meta):
+            if self._kf_chap_job is not job:
+                return
             if not isinstance(meta, dict) or meta.get("vh", 0) <= 0:
-                QMessageBox.warning(self, "提示", "未能读取网页滚动信息，请等漫画页面加载完毕后再点「🚀 译整话」。")
+                self._on_kf_chap_batch_failed("无法读取网页滚动信息")
                 return
             cur_y = float(meta.get("scrollTop", 0))
             go_top = from_top
-            if go_top is None:
-                if cur_y >= 300:
-                    box = QMessageBox(self)
-                    box.setWindowTitle("🚀 一键译整话")
-                    box.setText("检测到页面已往下滚动了一段，希望从哪里开始整话翻译？")
-                    btn_top = box.addButton("从本章最顶部开始（推荐）", QMessageBox.ButtonRole.AcceptRole)
-                    btn_cur = box.addButton("从当前位置往下译", QMessageBox.ButtonRole.ActionRole)
-                    btn_can = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
-                    box.exec()
-                    clicked = box.clickedButton()
-                    if clicked == btn_can:
-                        return
-                    go_top = (clicked == btn_top)
-                else:
-                    go_top = False
+            if go_top is None and cur_y >= 300:
+                box = QMessageBox(self)
+                box.setWindowTitle("译整话")
+                box.setText("选择翻译起点")
+                begin = box.addButton("从章节开头", QMessageBox.ButtonRole.AcceptRole)
+                here = box.addButton("从当前位置", QMessageBox.ButtonRole.ActionRole)
+                box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+                box.exec()
+                if self._kf_chap_job is not job:
+                    return
+                choice = box.clickedButton()
+                if choice not in (begin, here):
+                    self.stop_kanfan_chapter(return_to_start=False)
+                    return
+                go_top = choice is begin
+            elif go_top is None:
+                go_top = True
 
-            self._kf_chap_active = True
-            self._kf_chap_view = w
-            self._kf_chap_url = w.url().toString()
+            self._translated_chapter = None
             self._kf_chap_meta = meta
-            self._kf_chap_start_y = 0.0 if go_top else cur_y
-            self._kf_chap_screens = 0
-            self._kf_chap_bubbles = 0
-            self._kf_chap_img_wait_ms = 0
-            self._kf_chap_consec_err = 0
-
+            self._kf_chap_start_y = 0 if go_top or cur_y <= 2 else cur_y
             self._kanfan_visible = True
-            self.btn_kanfan_vis.blockSignals(True)
             self.btn_kanfan_vis.setChecked(True)
-            self.btn_kanfan_vis.blockSignals(False)
-            self._refresh_kanfan_ui()
-
-            self.btn_kanfan_chapter.setText("⏹ 停止译整话")
-            self.btn_kanfan_once.setEnabled(False)
-            self.btn_autoscroll.setEnabled(False)
-            self.btn_save_chapter.setEnabled(False)
-            self.btn_snip.setEnabled(False)
-            self.btn_snap.setEnabled(False)
-            self.kf_chap_banner.show()
-
-            use_fast_pipeline = (self._kanfan_cfg.get("kind") or "local_fast").lower() == "local_fast"
-            if use_fast_pipeline:
-                self._kf_chap_fast_entries = []
-                self._kf_chap_fast_collecting = False
-                self._kf_chap_is_doc = True
-                self.lbl_kf_chap_progress.setText("⚡ 极速整话翻译启动：正在尝试免滚屏直抓漫画原图...")
-                self.status_message.emit("⚡ 极速本机整话翻译已启动：DOM直采 + C++ OCR + RTX独显批量并发")
-                # 尝试免滚屏直接从 DOM 抓取本话全部已加载原图（<1秒！）
-                col_l = float(meta.get("colLeft", 0))
-                col_r = float(meta.get("colRight", meta.get("vw", 800)))
-                has_col = "true" if meta.get("hasCol") else "false"
-                js_dom = f"({_JS_EXTRACT_DOM_IMGS_FOR_OCR})({col_l}, {col_r}, {has_col});"
-                w.page().runJavaScript(js_dom, lambda res: self._on_kf_chap_dom_extracted(res, go_top))
-                return
-
-            self.lbl_kf_chap_progress.setText("🚀 一键译整话已启动：正在准备第 1 屏...")
-            self.status_message.emit("🚀 正在一键翻译整话（看到底部评论区可随时点「⏹ 停止并回到开头」或按 ESC）")
-
-            if go_top:
-                w.page().runJavaScript(_JS_SCROLL_TOP, lambda _: QTimer.singleShot(380, self._kf_chap_wait_images))
+            if self._kf_chap_start_y:
+                self._start_kf_chapter_scroll()
             else:
-                QTimer.singleShot(180, self._kf_chap_wait_images)
+                self._start_chapter_preload(
+                    view, meta, lambda result: self._on_kf_chapter_images(job, result),
+                    copy_pixels=not isinstance(view, ChromeView), restore_y=0)
 
-        w.page().runJavaScript(_JS_INSPECT_PAGE, _on_inspect)
+        view.page().runJavaScript(_JS_INSPECT_PAGE, inspected)
 
-    # ---------- ⚡ 极速整话翻译专用流水线（DOM 直采 / 极速快滚采集 → C++ OCR → RTX 独显批量流式出字） ----------
-    def _on_kf_chap_dom_extracted(self, res, go_top):
-        if not self._kf_chap_active or self._kf_chap_view is None:
+    def _on_kf_chapter_images(self, job, result):
+        if self._kf_chap_job is not job:
             return
-        w = self._kf_chap_view
-        items = (res or {}).get("items") or [] if isinstance(res, dict) else []
-        pending = int((res or {}).get("pending", 0)) if isinstance(res, dict) else 0
-        tainted = int((res or {}).get("tainted", 0)) if isinstance(res, dict) else 0
-        self._kf_chap_is_doc = bool((res or {}).get("isDoc", True)) if isinstance(res, dict) else True
-
-        # 如果同源 DOM 一次性抓到了 >= 5 张高清原图且无大量未加载/跨域图，直接免滚屏进入秒翻！
-        if len(items) >= 5 and tainted == 0 and pending <= 2:
-            entries = []
-            for it in items:
-                try:
-                    durl = str(it.get("dataUrl") or "")
-                    if "," not in durl:
-                        continue
-                    raw = base64.b64decode(durl.split(",", 1)[1])
-                    pil_im = Image.open(io.BytesIO(raw)).convert("RGB")
-                    entries.append({
-                        "pil": pil_im,
-                        "x": float(it.get("x", 0)),
-                        "y": float(it.get("y", 0)),
-                        "w": float(it.get("w", pil_im.width)),
-                        "h": float(it.get("h", pil_im.height)),
-                    })
-                except Exception:
-                    continue
-            if len(entries) >= 4:
-                self._kf_chap_screens = len(entries)
-                self.lbl_kf_chap_progress.setText(f"⚡ 免滚屏秒抓 {len(entries)} 张原图！正在启动 C++ OCR + RTX 批量翻译...")
-                self._launch_kf_chap_batch_worker(entries, return_top_now=False)
-                return
-
-        # 否则（跨域图床或懒加载站）：走「极速快滚采集（不停顿等AI，~0.18s/屏）」→ 自动回顶 → 批量流式翻译！
-        self._kf_chap_fast_collecting = True
-        self._kf_chap_fast_entries = []
-        self._kf_chap_img_wait_ms = 0
-        self.lbl_kf_chap_progress.setText("⚡ 检测到懒加载/跨域图床：启动极速快滚采集全章画面（采完立刻批量秒翻）...")
-        w.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(false);")
-        if go_top:
-            w.page().runJavaScript(_JS_SCROLL_TOP, lambda _: QTimer.singleShot(220, self._kf_fast_collect_wait))
+        view = job["view"]
+        if result and result.get("limit"):
+            self._on_kf_chap_batch_failed("章节未能在预加载时限内读取完整")
+        elif result and result.get("items") and not result["pending"]:
+            self._kf_chap_is_doc = result["isDoc"]
+            self._kf_chap_screens = len(result["items"])
+            self._launch_kf_chap_batch_worker(result["items"], connection=self._chapter_connection(view))
         else:
-            QTimer.singleShot(120, self._kf_fast_collect_wait)
+            self._start_kf_chapter_scroll()
 
-    def _kf_fast_collect_wait(self):
-        if not self._kf_chap_active or not self._kf_chap_fast_collecting or self._kf_chap_view is None:
+    def _start_kf_chapter_scroll(self):
+        job = self._kf_chap_job
+        if job is None:
             return
-        w = self._kf_chap_view
-        if self.tabs.indexOf(w) < 0 or w.url().toString() != self._kf_chap_url:
-            self.stop_kanfan_chapter(return_to_start=False, finished=False)
-            return
-        meta = self._kf_chap_meta
-        safe_top = int(meta.get("safeTop", 0))
-        safe_bot = int(meta.get("safeBottom", meta.get("vh", 800)))
-        w.page().runJavaScript(f"({_JS_CHECK_IMAGES})({safe_top}, {safe_bot});", self._on_kf_fast_collect_checked)
-
-    def _on_kf_fast_collect_checked(self, info):
-        if not self._kf_chap_active or not self._kf_chap_fast_collecting or self._kf_chap_view is None:
-            return
-        pending = int((info or {}).get("pending", 0)) if isinstance(info, dict) else 0
-        if pending > 0 and self._kf_chap_img_wait_ms < 1600:
-            self._kf_chap_img_wait_ms += 180
-            QTimer.singleShot(180, self._kf_fast_collect_wait)
-            return
+        view = job["view"]
+        self._kf_chap_fast_collecting = True
         self._kf_chap_img_wait_ms = 0
-        self._kf_chap_view.page().runJavaScript(_JS_KANFAN_ANCHOR, self._on_kf_fast_collect_grab)
+        self.lbl_kf_chap_progress.setText("正在滚动采集章节")
+        view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(false);")
+        self._restore_chapter_scroll(view, self._kf_chap_start_y,
+                                     lambda _: QTimer.singleShot(180, lambda: self._kf_fast_collect_wait(job)))
 
-    def _on_kf_fast_collect_grab(self, anchor):
-        if not self._kf_chap_active or not self._kf_chap_fast_collecting or self._kf_chap_view is None:
+    def _kf_fast_collect_wait(self, job):
+        if self._kf_chap_job is not job or not self._kf_chap_fast_collecting:
             return
-        view = self._kf_chap_view
-        meta = self._kf_chap_meta
-        anchor = anchor if isinstance(anchor, dict) else {}
-        self._kf_chap_is_doc = bool(anchor.get("isDoc", True))
-
-        pix = view.grab()
-        if not pix.isNull():
-            arr = _qpixmap_to_rgb_array(pix)
-            ph, pw = arr.shape[:2]
-            vw = max(1.0, float(meta.get("vw", view.width())))
-            vh = max(1.0, float(meta.get("vh", view.height())))
-            sx, sy = pw / vw, ph / vh
-            crop_top_css = float(meta.get("safeTop", 0))
-            crop_bot_css = float(meta.get("safeBottom", vh))
-            crop_left_css = float(meta.get("colLeft", 0)) if meta.get("hasCol") else 0.0
-            crop_right_css = float(meta.get("colRight", vw)) if meta.get("hasCol") else max(60.0, vw - 16.0)
-            x1 = max(0, min(pw - 40, int(round(crop_left_css * sx))))
-            x2 = max(x1 + 40, min(pw, int(round(crop_right_css * sx))))
-            y1 = max(0, min(ph - 40, int(round(crop_top_css * sy))))
-            y2 = max(y1 + 40, min(ph, int(round(crop_bot_css * sy))))
-            crop_pil = Image.fromarray(arr[y1:y2, x1:x2], mode="RGB")
-            self._kf_chap_fast_entries.append({
-                "pil": crop_pil,
-                "x": float(anchor.get("anchorX", 0)) + crop_left_css,
-                "y": float(anchor.get("anchorY", 0)) + crop_top_css,
-                "w": max(1.0, crop_right_css - crop_left_css),
-                "h": max(1.0, crop_bot_css - crop_top_css),
-            })
-            self._kf_chap_screens = len(self._kf_chap_fast_entries)
-
-        if len(self._kf_chap_fast_entries) >= self._kf_chap_max_screens:
-            self._finish_kf_fast_collect()
-            return
-
-        safe_h_css = max(200.0, float(meta.get("safeBottom", meta.get("vh", 800))) - float(meta.get("safeTop", 0)))
-        step_css = max(180, int(round(safe_h_css * 0.84)))
-        view.page().runJavaScript(f"({_JS_SCROLL_BY})({step_css});", self._on_kf_fast_collect_scrolled)
-
-    def _on_kf_fast_collect_scrolled(self, res):
-        if not self._kf_chap_active or not self._kf_chap_fast_collecting or self._kf_chap_view is None:
-            return
-        if not isinstance(res, dict) or float(res.get("delta", 0)) <= 2.0:
-            self._finish_kf_fast_collect()
-            return
-        after = float(res.get("after", 0))
-        s_h = max(1.0, float(res.get("scrollHeight", 1)))
-        c_h = max(1.0, float(res.get("clientHeight", 1)))
-        pct = min(100, int(round((after + c_h) / s_h * 100)))
-        self.lbl_kf_chap_progress.setText(
-            f"⚡ 极速采集画面：{len(self._kf_chap_fast_entries)} 屏 | 进度 {pct}%（遇到评论区可随时点停止立刻开翻）"
-        )
-        QTimer.singleShot(160, self._kf_fast_collect_wait)
-
-    def _finish_kf_fast_collect(self):
-        if not self._kf_chap_fast_collecting:
-            return
-        self._kf_chap_fast_collecting = False
-        entries = list(self._kf_chap_fast_entries)
-        self._kf_chap_fast_entries = []
-        if not entries or not self._kf_chap_active:
-            self.stop_kanfan_chapter(return_to_start=True, finished=False)
-            return
-        self._launch_kf_chap_batch_worker(entries, return_top_now=True)
-
-    def _launch_kf_chap_batch_worker(self, entries, return_top_now=True):
-        view = self._kf_chap_view
-        if view is None or not self._kf_chap_active:
-            return
-        if return_top_now:
-            start_y = int(round(self._kf_chap_start_y))
-            js_back = (
-                f"(function(){{"
-                f"var el=window.__csScroller||document.scrollingElement||document.documentElement||document.body;"
-                f"var isDoc=(window.__csScrollerIsDoc!==false);"
-                f"if(isDoc){{try{{window.scrollTo({{top:{start_y},left:0,behavior:'instant'}});}}catch(e){{window.scrollTo(0,{start_y});}} if(el) el.scrollTop={start_y};}}"
-                f"else{{el.scrollTop={start_y};}}"
-                f"}})();"
-            )
-            view.page().runJavaScript(js_back)
-        view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(true);")
-
-        self._kf_chap_batch_worker = _KanfanChapterBatchWorker(entries, self._kanfan_cfg)
-        self._kf_chap_batch_worker.status_update.connect(self.lbl_kf_chap_progress.setText)
-        self._kf_chap_batch_worker.batch_ready.connect(self._on_kf_chap_batch_ready)
-        self._kf_chap_batch_worker.finished_ok.connect(self._on_kf_chap_batch_done)
-        self._kf_chap_batch_worker.failed.connect(self._on_kf_chap_batch_failed)
-        self._kf_chap_batch_worker.start()
-
-    def _on_kf_chap_batch_ready(self, render_items, done_cnt, total_cnt):
-        if not self._kf_chap_active or self._kf_chap_view is None:
-            return
-        view = self._kf_chap_view
-        url = self._kf_chap_url
-        if self.tabs.indexOf(view) < 0 or view.url().toString() != url:
-            return
-        self._kf_chap_bubbles = done_cnt
-        js_items = json.dumps(render_items, ensure_ascii=False)
-        is_doc_js = "true" if self._kf_chap_is_doc else "false"
-        vis_js = "true" if self._kanfan_visible else "false"
-        view.page().runJavaScript(f"({_JS_KANFAN_RENDER})({js_items}, {is_doc_js}, {vis_js});")
-        # 标记已覆盖区域，避免用户边看边触发重复单屏翻译
-        if render_items:
-            y_min = min(it["y"] for it in render_items)
-            y_max = max(it["y"] + it["h"] for it in render_items)
-            self._kanfan_bands_by_url.setdefault(url, []).append((y_min, y_max))
-        self.lbl_kf_chap_progress.setText(
-            f"🚀 RTX 独显极速流式翻译中：已实时铺出 {done_cnt}/{total_cnt} 个中文气泡（现在就能直接开看！）"
-        )
-
-    def _on_kf_chap_batch_done(self, res):
-        if not self._kf_chap_active:
-            return
-        elapsed = res.get("elapsed_sec", 0)
-        ocr_sec = res.get("ocr_sec", 0)
-        tot = res.get("total_bubbles", self._kf_chap_bubbles)
-        self._kf_chap_bubbles = tot
-        self.stop_kanfan_chapter(return_to_start=False, finished=True)
-        msg = f"⚡ 整话极速翻译完成！共译出 {tot} 个气泡（OCR {ocr_sec}s + RTX独显翻译总耗时仅 {elapsed}s）"
-        self.lbl_kanfan_status.setText(f"⚡ 整话 {tot} 格 ({elapsed}s)")
-        self.status_message.emit(msg)
-
-    def _on_kf_chap_batch_failed(self, err):
-        self.stop_kanfan_chapter(return_to_start=False, finished=False)
-        QMessageBox.warning(self, "极速整话翻译出错", f"翻译中断：\n{err}")
-
-    def _kf_chap_wait_images(self):
-        if not self._kf_chap_active or self._kf_chap_view is None:
-            return
-        w = self._kf_chap_view
-        if self.tabs.indexOf(w) < 0 or w.url().toString() != self._kf_chap_url:
-            self.stop_kanfan_chapter(return_to_start=False, finished=False)
-            return
-
         meta = self._kf_chap_meta
         safe_top = int(meta.get("safeTop", 0))
         safe_bot = int(meta.get("safeBottom", meta.get("vh", 800)))
         js = f"({_JS_CHECK_IMAGES})({safe_top}, {safe_bot});"
-        w.page().runJavaScript(js, self._on_kf_chap_images_checked)
+        job["view"].page().runJavaScript(js, lambda info: self._on_kf_fast_collect_checked(job, info))
 
-    def _on_kf_chap_images_checked(self, info):
-        if not self._kf_chap_active or self._kf_chap_view is None:
+    def _on_kf_fast_collect_checked(self, job, info):
+        if self._kf_chap_job is not job or not self._kf_chap_fast_collecting:
             return
         pending = int((info or {}).get("pending", 0)) if isinstance(info, dict) else 0
-        if pending > 0 and self._kf_chap_img_wait_ms < 2500:
-            self._kf_chap_img_wait_ms += 280
-            self.lbl_kf_chap_progress.setText(
-                f"🚀 第 {self._kf_chap_screens + 1} 屏：等待 {pending} 张漫画图加载完...（累计已译 {self._kf_chap_bubbles} 格）"
-            )
-            QTimer.singleShot(280, self._kf_chap_wait_images)
+        if pending and self._kf_chap_img_wait_ms < 1600:
+            self._kf_chap_img_wait_ms += 180
+            QTimer.singleShot(180, lambda: self._kf_fast_collect_wait(job))
             return
-
+        if pending:
+            job["partial"] = True
         self._kf_chap_img_wait_ms = 0
-        self.lbl_kf_chap_progress.setText(
-            f"🚀 正在翻译第 {self._kf_chap_screens + 1} 屏...（累计已译 {self._kf_chap_bubbles} 格，看到评论区可随时点停止）"
-        )
-        self.translate_current_screen(force=True)
+        job["view"].page().runJavaScript(_JS_KANFAN_ANCHOR, lambda anchor: self._on_kf_fast_collect_grab(job, anchor))
 
-    def _kf_chap_advance_scroll(self, ctx):
-        if not self._kf_chap_active or self._kf_chap_view is None:
+    def _on_kf_fast_collect_grab(self, job, anchor):
+        if self._kf_chap_job is not job or not self._kf_chap_fast_collecting:
             return
-        w = self._kf_chap_view
-        if self._kf_chap_screens >= self._kf_chap_max_screens:
-            self.stop_kanfan_chapter(return_to_start=True, finished=True)
+        view = job["view"]
+        meta = self._kf_chap_meta
+        pix = view.grab()
+        if not isinstance(anchor, dict) or pix.isNull():
+            self._on_kf_chap_batch_failed("无法采集漫画画面")
             return
+        self._kf_chap_is_doc = bool(anchor.get("isDoc", True))
+        arr = _qpixmap_to_rgb_array(pix)
+        ph, pw = arr.shape[:2]
+        vw = max(1.0, float(meta.get("vw", view.width())))
+        vh = max(1.0, float(meta.get("vh", view.height())))
+        sx, sy = pw / vw, ph / vh
+        top = float(meta.get("safeTop", 0))
+        bottom = float(meta.get("safeBottom", vh))
+        left = float(meta.get("colLeft", 0)) if meta.get("hasCol") else 0.0
+        right = float(meta.get("colRight", vw)) if meta.get("hasCol") else max(60.0, vw - 16.0)
+        x1, x2 = max(0, round(left * sx)), min(pw, round(right * sx))
+        y1, y2 = max(0, round(top * sy)), min(ph, round(bottom * sy))
+        if x2 <= x1 or y2 <= y1:
+            self._on_kf_chap_batch_failed("漫画采集区域为空")
+            return
+        self._kf_chap_fast_entries.append({
+            "pil": Image.fromarray(arr[y1:y2, x1:x2]),
+            "x": float(anchor.get("anchorX", 0)) + x1 / sx,
+            "y": float(anchor.get("anchorY", 0)) + y1 / sy,
+            "w": (x2 - x1) / sx,
+            "h": (y2 - y1) / sy,
+        })
+        self._kf_chap_screens = len(self._kf_chap_fast_entries)
+        step = max(1, round((bottom - top) * 0.84))
+        view.page().runJavaScript(f"({_JS_SCROLL_BY})({step});", lambda res: self._on_kf_fast_collect_scrolled(job, res))
 
-        # 向下滚动安全视口高度的 80%（保留 20% 重叠防止边界气泡被腰斩，渲染层自动去重）
-        safe_h_css = max(200.0, float(ctx.get("cropHCss", 500.0)))
-        step_css = max(180, int(round(safe_h_css * 0.80)))
-        w.page().runJavaScript(f"({_JS_SCROLL_BY})({step_css});", self._on_kf_chap_scrolled)
-
-    def _on_kf_chap_scrolled(self, res):
-        if not self._kf_chap_active or self._kf_chap_view is None:
+    def _on_kf_fast_collect_scrolled(self, job, res):
+        if self._kf_chap_job is not job or not self._kf_chap_fast_collecting:
             return
         if not isinstance(res, dict):
-            self.stop_kanfan_chapter(return_to_start=True, finished=True)
+            self._on_kf_chap_batch_failed("无法读取漫画滚动位置")
             return
+        if res["delta"] <= 2:
+            self._finish_kf_fast_collect(complete=res["atBottom"])
+        elif self._kf_chap_screens >= self._kf_chap_max_screens:
+            self._finish_kf_fast_collect(complete=False)
+        else:
+            pct = min(100, round((res["after"] + res["clientHeight"]) / res["scrollHeight"] * 100))
+            self.lbl_kf_chap_progress.setText(f"正在采集第 {self._kf_chap_screens + 1} 屏 · {pct}%")
+            QTimer.singleShot(160, lambda: self._kf_fast_collect_wait(job))
 
-        delta = float(res.get("delta", 0))
-        after = float(res.get("after", 0))
-        s_h = max(1.0, float(res.get("scrollHeight", 1)))
-        c_h = max(1.0, float(res.get("clientHeight", 1)))
-        pct = min(100, int(round((after + c_h) / s_h * 100)))
+    def _stop_translation_at_current_screen(self):
+        if self._kf_chap_fast_collecting and self._kf_chap_fast_entries and not self._kf_chap_job["auto_export"]:
+            self._finish_kf_fast_collect(complete=False)
+        else:
+            self.stop_kanfan_chapter()
 
-        self.lbl_kf_chap_progress.setText(
-            f"🚀 一键译整话中：已完成 {self._kf_chap_screens} 屏 | 进度约 {pct}% | 累计已译 {self._kf_chap_bubbles} 格（看到评论区可随时点停止）"
-        )
-
-        if delta <= 2.0:
-            self.stop_kanfan_chapter(return_to_start=True, finished=True)
+    def _finish_kf_fast_collect(self, *, complete):
+        self._kf_chap_fast_collecting = False
+        entries, self._kf_chap_fast_entries = self._kf_chap_fast_entries, []
+        job = self._kf_chap_job
+        job["partial"] = job.get("partial", False) or not complete
+        if not entries or (job["partial"] and job["auto_export"]):
+            self._on_kf_chap_batch_failed("未能采集完整章节，请确认图片加载后重试")
             return
+        self._restore_chapter_scroll(job["view"], self._kf_chap_start_y)
+        self._launch_kf_chap_batch_worker(entries)
 
-        QTimer.singleShot(380, self._kf_chap_wait_images)
+    def _launch_kf_chap_batch_worker(self, entries, connection=None):
+        job = self._kf_chap_job
+        if job is None:
+            return
+        self.lbl_kf_chap_progress.setText("正在识别并翻译")
+        worker = _KanfanChapterBatchWorker(entries, self._kanfan_cfg, connection)
+        self._kf_chap_batch_worker = worker
+        worker.status_update.connect(self._on_kf_chap_status)
+        worker.batch_ready.connect(self._on_kf_chap_batch_ready)
+        worker.finished_ok.connect(self._on_kf_chap_batch_done)
+        worker.failed.connect(self._on_kf_chap_batch_failed)
+        worker.originals_unavailable.connect(self._on_kf_originals_unavailable)
+        worker.finished.connect(self._release_kf_worker_entries)
+        worker.start()
+
+    def _on_kf_chap_status(self, message):
+        if self._kf_chap_job and self.sender() is self._kf_chap_batch_worker:
+            self.lbl_kf_chap_progress.setText(message)
+
+    def _on_kf_originals_unavailable(self):
+        if self._kf_chap_job and self.sender() is self._kf_chap_batch_worker:
+            self._start_kf_chapter_scroll()
+
+    def _release_kf_worker_entries(self):
+        self.sender().entries = []
+
+    def _on_kf_chap_batch_ready(self, render_items, done_cnt, total_cnt):
+        job = self._kf_chap_job
+        if job is None or self.sender() is not self._kf_chap_batch_worker:
+            return
+        view, url = job["view"], job["url"]
+        self._kf_chap_bubbles = done_cnt
+        js_items = json.dumps(render_items, ensure_ascii=False)
+        is_doc = "true" if self._kf_chap_is_doc else "false"
+        visible = "true" if self._kanfan_visible else "false"
+        view.page().runJavaScript(f"({_JS_KANFAN_RENDER})({js_items}, {is_doc}, {visible});")
+        if render_items:
+            y_min = min(it["y"] for it in render_items)
+            y_max = max(it["y"] + it["h"] for it in render_items)
+            self._kanfan_bands_by_url.setdefault(url, []).append((y_min, y_max))
+        self.lbl_kf_chap_progress.setText(f"正在翻译 · {done_cnt}/{total_cnt} 个气泡")
+
+    def _on_kf_chap_batch_done(self, res):
+        job = self._kf_chap_job
+        if job is None or self.sender() is not self._kf_chap_batch_worker:
+            return
+        entries = res["packed_entries"]
+        cached = None
+        if not self._kf_chap_start_y and not job.get("partial") and any(ent["bubbles"] for ent in entries):
+            cached = {"view": job["view"], "url": job["url"], "title": job["view"].title(), "entries": entries}
+            self._translated_chapter = cached
+        self._kf_chap_bubbles = res.get("total_bubbles", self._kf_chap_bubbles)
+        self.stop_kanfan_chapter(finished=True)
+        if job["auto_export"]:
+            if cached:
+                self._export_chapter_translation(cached)
+            else:
+                self.status_message.emit("本章未识别到可导出的译文。")
+
+    def _on_kf_chap_batch_failed(self, err):
+        sender = self.sender()
+        if self._kf_chap_job is None or (
+            isinstance(sender, _KanfanChapterBatchWorker) and sender is not self._kf_chap_batch_worker
+        ):
+            return
+        self.stop_kanfan_chapter()
+        QMessageBox.warning(self, "整话翻译失败", err)
 
     def stop_kanfan_chapter(self, return_to_start=True, finished=False):
-        if not self._kf_chap_active:
-            return
-        # 若正在极速采集阶段用户手动点击停止（例如看到了评论区），直接把已采到的画面立刻送去批量翻译！
-        if self._kf_chap_fast_collecting and not finished and self._kf_chap_fast_entries:
-            self._finish_kf_fast_collect()
+        job, self._kf_chap_job = self._kf_chap_job, None
+        if job is None:
             return
         self._kf_chap_active = False
         self._kf_chap_fast_collecting = False
-        if self._kf_chap_batch_worker is not None and self._kf_chap_batch_worker.isRunning():
+        self._kf_chap_fast_entries = []
+        if not finished and self._kf_chap_batch_worker is not None:
             self._kf_chap_batch_worker.request_stop()
-        view = self._kf_chap_view
-        url = self._kf_chap_url
-        start_y = int(round(self._kf_chap_start_y))
-        screens = self._kf_chap_screens
-        bubbles = self._kf_chap_bubbles
-        self._kf_chap_view = None
-
+        preloading = self._chapter_preload
+        if preloading and preloading["view"] is job["view"]:
+            self._cancel_chapter_preload(restore=return_to_start)
         self.kf_chap_banner.hide()
-        self.btn_kanfan_chapter.setText("🚀 译整话")
-        self.btn_kanfan_once.setEnabled(not self._kanfan_busy)
-        self.btn_autoscroll.setEnabled(True)
-        self.btn_save_chapter.setEnabled(not self._ch_export_busy)
-        self.btn_snip.setEnabled(True)
-        self.btn_snap.setEnabled(True)
-        if isinstance(view, WEB_VIEWS) and self._kanfan_visible:
-            view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(true);")
-
-        if return_to_start and isinstance(view, WEB_VIEWS) and self.tabs.indexOf(view) >= 0 and view.url().toString() == url:
-            js_back = (
-                f"(function(){{"
-                f"var el=window.__csScroller||document.scrollingElement||document.documentElement||document.body;"
-                f"var isDoc=(window.__csScrollerIsDoc!==false);"
-                f"if(isDoc){{try{{window.scrollTo({{top:{start_y},left:0,behavior:'instant'}});}}catch(e){{window.scrollTo(0,{start_y});}} if(el) el.scrollTop={start_y};}}"
-                f"else{{el.scrollTop={start_y};}}"
-                f"}})();"
-            )
-            view.page().runJavaScript(js_back)
-
-        tag = "✅ 整话翻译完成！" if finished else "⏹ 已停止整话翻译，"
-        msg = f"{tag}共扫描 {screens} 屏，精准译出 {bubbles} 个中文气泡" + ("（已自动回到开头，直接开看）" if return_to_start else "")
-        self.lbl_kanfan_status.setText(f"✅ 整话已译 {bubbles} 格")
-        self.status_message.emit(msg)
+        self.btn_kanfan_chapter.setText(" 译整话")
+        for btn in (self.btn_kanfan_once, self.btn_autoscroll, self.btn_snip, self.btn_snap,
+                    self.btn_kanfan_clear, self.btn_kanfan_cfg):
+            btn.setEnabled(True)
+        self._reset_chapter_export_ui()
+        view = job["view"]
+        if not self._workspace_closed and not sip.isdeleted(view) and view.url().toString() == job["url"]:
+            visible = "true" if self._kanfan_visible else "false"
+            view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})({visible});")
+            if return_to_start and not preloading and self._kf_chap_start_y is not None:
+                self._restore_chapter_scroll(view, self._kf_chap_start_y)
+        if finished:
+            prefix = "已翻译选定画面" if self._kf_chap_start_y or job.get("partial") else "整话翻译完成"
+            self.lbl_kanfan_status.setText(f"{prefix} · {self._kf_chap_bubbles} 个气泡")
+        else:
+            self.lbl_kanfan_status.setText("已停止整话翻译")
+        self.status_message.emit(self.lbl_kanfan_status.text())
 
     # ---------- Mode 1: Free Snip (F1 / F2) ----------
     def start_snip(self):
-        if self.tabs.count() == 0 or self._scroll_active:
+        if self.tabs.count() == 0 or self._scroll_active or self._chapter_preload or self._kf_chap_active:
             return
         self.snap_overlay.hide()
         w = self.tabs.currentWidget()
@@ -2645,7 +2644,7 @@ class BrowserPane(QWidget):
 
     # ---------- Mode 2: Smart Panel-Snap Click Capture (F3) ----------
     def start_smart_snap(self):
-        if self.tabs.count() == 0 or self._scroll_active:
+        if self.tabs.count() == 0 or self._scroll_active or self._chapter_preload or self._kf_chap_active:
             return
         self.snip_overlay.hide()
         w = self.tabs.currentWidget()
@@ -2696,6 +2695,9 @@ class BrowserPane(QWidget):
     def start_auto_scroll_capture(self):
         if self._scroll_active:
             self._finish_auto_scroll(cancelled=False)
+            return
+        if self._ch_export_busy or self._kf_chap_active:
+            self.status_message.emit("请等待当前翻译或保存任务完成。")
             return
 
         w = self.tabs.currentWidget()
@@ -2793,13 +2795,19 @@ class BrowserPane(QWidget):
             self._scroll_bars_were_visible = settings.testAttribute(attr)
             settings.setAttribute(attr, False)
         view.page().runJavaScript(f"({_JS_CAPTURE_SCROLLBARS})(true);")
+        def inspect_when_ready():
+            view.page().runJavaScript(_JS_INSPECT_PAGE, self._scroll_callback(self._on_scroll_inspected))
+
+        QTimer.singleShot(100, self._scroll_callback(inspect_when_ready))
+
+    def _scroll_callback(self, callback):
         cache = self._scroll_cache_dir
 
-        def inspect_when_ready():
-            if self._scroll_active and self._scroll_view is view and self._scroll_cache_dir == cache:
-                view.page().runJavaScript(_JS_INSPECT_PAGE, self._on_scroll_inspected)
+        def if_current(*args):
+            if self._scroll_active and self._scroll_cache_dir == cache:
+                callback(*args)
 
-        QTimer.singleShot(100, inspect_when_ready)
+        return if_current
 
     def _on_scroll_inspected(self, meta):
         if not self._scroll_active or self._scroll_view is None:
@@ -2825,10 +2833,9 @@ class BrowserPane(QWidget):
                     view.setZoomFactor(zoom)
 
                     def inspect_fitted_page():
-                        if self._scroll_active and self._scroll_view is view:
-                            view.page().runJavaScript(_JS_INSPECT_PAGE, self._on_scroll_inspected)
+                        view.page().runJavaScript(_JS_INSPECT_PAGE, self._scroll_callback(self._on_scroll_inspected))
 
-                    QTimer.singleShot(300, inspect_fitted_page)
+                    QTimer.singleShot(300, self._scroll_callback(inspect_fitted_page))
                     return
             self._scroll_capture_details["column_clipped"] = required > viewport + 4 or left < -4
             self._scroll_capture_details["capture_zoom"] = round(self._scroll_view.zoomFactor(), 3)
@@ -2847,13 +2854,12 @@ class BrowserPane(QWidget):
         self._scroll_crop = (left, top, right, bottom)
         LOGGER.info("Scroll frame geometry; mode=%s viewport=%dx%d crop=%s",
                     self._scroll_mode, meta["vw"], meta["vh"], self._scroll_crop)
+        capture = self._scroll_callback(self._wait_images_then_capture)
         if self._scroll_opts.get("from_top"):
-            self._scroll_view.page().runJavaScript(
-                _JS_SCROLL_TOP,
-                lambda _: QTimer.singleShot(self._scroll_opts["delay_ms"], self._wait_images_then_capture),
-            )
+            self._scroll_view.page().runJavaScript(_JS_SCROLL_TOP, self._scroll_callback(
+                lambda _: QTimer.singleShot(self._scroll_opts["delay_ms"], capture)))
         else:
-            QTimer.singleShot(250, self._wait_images_then_capture)
+            QTimer.singleShot(250, capture)
 
     def _wait_images_then_capture(self):
         if not self._scroll_active or self._scroll_view is None:
@@ -2861,7 +2867,7 @@ class BrowserPane(QWidget):
         _, safe_top, _, safe_bot = self._scroll_crop
 
         js = f"({_JS_CHECK_IMAGES})({safe_top}, {safe_bot}, true);"
-        self._scroll_view.page().runJavaScript(js, self._on_images_checked)
+        self._scroll_view.page().runJavaScript(js, self._scroll_callback(self._on_images_checked))
 
     def _on_images_checked(self, info):
         if not self._scroll_active or self._scroll_view is None:
@@ -2873,7 +2879,7 @@ class BrowserPane(QWidget):
             self.lbl_scroll_progress.setText(
                 f"📸 第 {len(self._scroll_frames) + 1} 屏：等待 {pending} 张漫画图加载完..."
             )
-            QTimer.singleShot(280, self._wait_images_then_capture)
+            QTimer.singleShot(280, self._scroll_callback(self._wait_images_then_capture))
             return
 
         if pending and self._scroll_mode in ("export", "export_translated"):
@@ -2942,7 +2948,7 @@ class BrowserPane(QWidget):
         safe_h_css = (y2 - y1) / scale_y
         step_css = max(1, round(safe_h_css * 0.68))
         js = f"({_JS_SCROLL_BY})({step_css});"
-        view.page().runJavaScript(js, self._on_scrolled_step)
+        view.page().runJavaScript(js, self._scroll_callback(self._on_scrolled_step))
 
     def _on_scrolled_step(self, res):
         if not self._scroll_active or self._scroll_view is None:
@@ -2974,7 +2980,7 @@ class BrowserPane(QWidget):
             return
 
         self._scroll_deltas.append(delta)
-        QTimer.singleShot(self._scroll_opts.get("delay_ms", 550), self._wait_images_then_capture)
+        QTimer.singleShot(self._scroll_opts.get("delay_ms", 550), self._scroll_callback(self._wait_images_then_capture))
 
     def _finish_auto_scroll(self, cancelled=False, reason="manual_stop"):
         if not self._scroll_active:
@@ -2989,6 +2995,7 @@ class BrowserPane(QWidget):
         self.btn_stop_and_slice.setText("⏹ 停止并立即切图")
         self.btn_autoscroll.setEnabled(True)
         self.btn_save_chapter.setEnabled(not self._ch_export_busy)
+        self.btn_kanfan_export_ai.setEnabled(not self._ch_export_busy)
         self.btn_snip.setEnabled(True)
         self.btn_snap.setEnabled(True)
         if isinstance(view, WEB_VIEWS):
@@ -3036,6 +3043,7 @@ class BrowserPane(QWidget):
                 chapter_title=title + ("_译文版" if mode == "export_translated" else ""),
                 source_url=url,
                 cleanup_dir=cache,
+                origin=view,
             )
             return
 
@@ -3086,15 +3094,13 @@ class BrowserPane(QWidget):
 
     def _refresh_save_chapter_tooltip(self):
         self.btn_save_chapter.setToolTip(
-            f"一键存整话（有序原图 + AI高清读图页，快捷键 F6 / Ctrl+Shift+S）\n"
-            f"· 左键：优先 1 秒无损存整页原图（滑到底加载完最快；防保存站自动切滚屏）\n"
-            f"· 右键：切换滚屏存整话 / 保留看翻译文版 / 更换保存目录\n"
-            f"· 当前目录：{self._export_dir}"
+            f"自动加载并保存整话（F6 / Ctrl+Shift+S）\n"
+            f"右键选择保存方式或目录\n{self._export_dir}"
         )
 
     def _open_save_chapter_menu(self, pos):
         menu = QMenu(self)
-        act_fast = menu.addAction("⚡ 极速存整话原图（推荐：1秒无损，滑到底后点）")
+        act_fast = menu.addAction("仅存原图")
         act_scroll = menu.addAction("📸 自动滚屏存整话（全自动滑到底，防保存站通用）")
         act_trans = menu.addAction("🌐 滚屏存整话（保留看翻中文译文气泡）")
         menu.addSeparator()
@@ -3129,7 +3135,7 @@ class BrowserPane(QWidget):
 
     def start_save_chapter(self, force_mode="auto"):
         """一键保存整话（方案 A：01_原图 有序高清图 + 02_AI读图页 3栏清晰拼图）。"""
-        if self._ch_export_busy:
+        if self._ch_export_busy or (self._ch_export_worker and self._ch_export_worker.isRunning()):
             self.status_message.emit("⏳ 正在后台打包整话图片，请稍候几秒...")
             return
         if self._scroll_active:
@@ -3137,6 +3143,9 @@ class BrowserPane(QWidget):
             return
         if self._kf_chap_active:
             QMessageBox.information(self, "提示", "请先等待「🚀 译整话」完成或点击停止后再保存整话。")
+            return
+        if self._kanfan_busy:
+            self.status_message.emit("请等待当前翻译完成。")
             return
 
         w = self.tabs.currentWidget()
@@ -3151,6 +3160,7 @@ class BrowserPane(QWidget):
                 payload=paths,
                 chapter_title=tab_title,
                 source_url="local",
+                origin=w,
             )
             return
 
@@ -3162,32 +3172,157 @@ class BrowserPane(QWidget):
             self._start_scroll_save_chapter(w, keep_translation=(force_mode == "scroll_translated"))
             return
 
+        cached = self._cached_translation(w)
+        if force_mode == "auto" and cached:
+            box = QMessageBox(self)
+            box.setWindowTitle("存整话")
+            box.setText("本章已有译文。请选择要保存的版本。")
+            translated = box.addButton("原图与译文", QMessageBox.ButtonRole.AcceptRole)
+            original = box.addButton("仅原图", QMessageBox.ButtonRole.ActionRole)
+            box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            choice = box.clickedButton()
+            if self.tabs.currentWidget() is not w or self._cached_translation(w) is not cached:
+                return
+            if choice is translated:
+                self._export_chapter_translation(cached)
+                return
+            if choice is not original:
+                return
+
+        if not w._workspace_loaded:
+            self.status_message.emit("请在章节加载完成后重试。")
+            return
+        self._start_raw_chapter_save(w)
+
+    def _start_raw_chapter_save(self, view):
         self._ch_export_busy = True
         self.btn_save_chapter.setEnabled(False)
-        page_url = w.url()
-        w.page().runJavaScript(r"""
-            (() => {
-                const candidates = [...document.images].filter(i => {
-                    const r = i.getBoundingClientRect();
-                    return r.width >= Math.min(300, innerWidth * 0.55) && r.height >= 60
-                        && r.right > innerWidth * 0.25 && r.left < innerWidth * 0.75;
-                });
-                const pending = candidates.some(i => !i.complete || i.naturalWidth < 200 ||
-                    (i.loading === "lazy") ||
-                    ((i.dataset.src || i.dataset.original || i.dataset.lazySrc) &&
-                     i.getAttribute("src") !== (i.dataset.src || i.dataset.original || i.dataset.lazySrc)
-                     && i.naturalWidth < 380));
-                return { count: candidates.length, pending, urls:candidates.map(i=>i.currentSrc || i.src) };
-            })();
-        """, lambda result: self._save_inspected_chapter(w, page_url, result))
+        self.btn_kanfan_export_ai.setEnabled(False)
+        self.btn_save_chapter.setText(" 加载中")
+        self._start_chapter_preload(view, None, lambda result: self._save_inspected_chapter(view, result))
 
-    def _save_inspected_chapter(self, w, page_url, result):
+    @staticmethod
+    def _chapter_connection(view):
+        if isinstance(view, ChromeView):
+            return view.chapter_resource_context()
+        return None
+
+    def _restore_chapter_scroll(self, view, y, callback=None):
+        anchor = _JS_KANFAN_ANCHOR.rstrip().removesuffix(";")
+        script = f"(() => ({_JS_SCROLL_BY})({float(y)} - {anchor}.scrollTop))();"
+        if callback is None:
+            view.page().runJavaScript(script)
+        else:
+            view.page().runJavaScript(script, callback)
+
+    def _start_chapter_preload(self, view, meta, callback, *, copy_pixels=False, restore_y=None):
+        task = self._chapter_preload = {
+            "view": view, "url": view.url().toString(), "callback": callback,
+            "copy_pixels": copy_pixels, "restore_y": restore_y, "steps": 0, "waited": 0,
+            "bottom_checked": False, "deadline": time.monotonic() + 120,
+        }
+
+        def inspected(info):
+            if self._chapter_preload is not task:
+                return
+            if not isinstance(info, dict) or info.get("vh", 0) <= 0:
+                self._complete_chapter_preload(task, None)
+                return
+            task["meta"] = info
+            if restore_y is None:
+                task["restore_y"] = info["scrollTop"]
+            self.status_message.emit("正在加载整话图片")
+            view.page().runJavaScript(_JS_SCROLL_TOP, lambda _: self._schedule_preload(task, 90))
+
+        if meta is None:
+            view.page().runJavaScript(_JS_INSPECT_PAGE, inspected)
+        else:
+            inspected(meta)
+
+    def _schedule_preload(self, task, delay):
+        QTimer.singleShot(delay, lambda: self._preload_chapter_step(task))
+
+    def _preload_chapter_step(self, task):
+        if self._chapter_preload is not task:
+            return
+        if task["steps"] >= 500 or time.monotonic() >= task["deadline"]:
+            self._complete_chapter_preload(task, {"limit": True})
+            return
+        view = task["view"]
+        meta = task["meta"]
+        top, bottom = meta["safeTop"], meta["safeBottom"]
+        bounds = meta["captureBounds"]
+        top, bottom = max(top, bounds["top"]), min(bottom, bounds["bottom"])
+        step = max(1, round((bottom - top) * 0.8))
+
+        def scrolled(info):
+            if self._chapter_preload is not task:
+                return
+            if not isinstance(info, dict):
+                self._complete_chapter_preload(task, None)
+                return
+            if info["delta"] > 2 or not task["bottom_checked"]:
+                task["steps"] += 1
+                task["bottom_checked"] = info["delta"] <= 2
+                self._schedule_preload(task, 240 if task["bottom_checked"] else 90)
+                return
+            if not info["atBottom"]:
+                self._complete_chapter_preload(task, None)
+                return
+            copy_pixels = "true" if task["copy_pixels"] else "false"
+            # Re-measure the comic column after lazy images have acquired their final sizes.
+            script = (f"(() => {{const m={_JS_INSPECT_PAGE.rstrip().removesuffix(';')};"
+                      f" return ({_JS_CHAPTER_IMAGES})(m.colLeft,m.colRight,m.hasCol,{copy_pixels});}})();")
+            view.page().runJavaScript(script, lambda result: self._complete_chapter_preload(task, result))
+
+        def images_checked(info):
+            if self._chapter_preload is not task:
+                return
+            if isinstance(info, dict) and info.get("pending") and task["waited"] < 1620:
+                task["waited"] += 180
+                self._schedule_preload(task, 180)
+                return
+            task["waited"] = 0
+            view.page().runJavaScript(f"({_JS_SCROLL_BY})({step});", scrolled)
+
+        view.page().runJavaScript(f"({_JS_CHECK_IMAGES})({top}, {bottom});", images_checked)
+
+    def _complete_chapter_preload(self, task, result):
+        if self._chapter_preload is not task:
+            return
+
+        def restored(_=None):
+            if self._chapter_preload is task:
+                self._chapter_preload = None
+                task["callback"](result if isinstance(result, dict) else None)
+
+        if task["restore_y"] is not None:
+            self._restore_chapter_scroll(task["view"], task["restore_y"], restored)
+        else:
+            restored()
+
+    def _cancel_chapter_preload(self, *, restore=False):
+        task, self._chapter_preload = self._chapter_preload, None
+        if task is None:
+            return
+        view = task["view"]
+        if (restore and task["restore_y"] is not None and not self._workspace_closed
+                and not sip.isdeleted(view) and view.url().toString() == task["url"]):
+            self._restore_chapter_scroll(view, task["restore_y"])
+        if self._ch_export_busy:
+            self._reset_chapter_export_ui()
+            self.status_message.emit("已取消整话加载")
+
+    def _save_inspected_chapter(self, w, result):
         if not self._ch_export_busy:
             return
-        if self.tabs.indexOf(w) < 0 or w.url() != page_url:
+        if not result or result.get("limit"):
             self._reset_chapter_export_ui()
+            self.status_message.emit("未能完成章节预加载，请加载页面后重试，或使用滚屏保存。")
             return
-        if not isinstance(result, dict) or not result.get("count") or result.get("pending"):
+        items = result["items"]
+        if not items or result["pending"]:
             LOGGER.info("Chapter uses scroll capture; HTML image loading could not be confirmed")
             self._reset_chapter_export_ui()
             self._start_scroll_save_chapter(w)
@@ -3195,13 +3330,13 @@ class BrowserPane(QWidget):
         tmp_dir = tempfile.mkdtemp(prefix="cs_ch_save_")
         if isinstance(w, ChromeView):
             self._launch_chapter_export_worker(
-                mode="chrome_images", payload=(self.chrome.pipe, w.session, w._main_frame, result["urls"]),
-                chapter_title=w.title(), source_url=page_url.toString(), cleanup_dir=tmp_dir, fallback_view=w)
+                mode="chrome_images", payload=(self._chapter_connection(w), [it["url"] for it in items]),
+                chapter_title=w.title(), source_url=w.url().toString(), cleanup_dir=tmp_dir, fallback_view=w)
             return
         tmp_html = os.path.join(tmp_dir, "chapter.html")
         self._ch_export_busy = True
         self.btn_save_chapter.setEnabled(False)
-        self.btn_save_chapter.setText("⏳ 存图中...")
+        self.btn_save_chapter.setText(" 存图中")
         self._ch_save_ctx = {
             "view": w,
             "tmp_dir": tmp_dir,
@@ -3209,7 +3344,7 @@ class BrowserPane(QWidget):
             "title": w.title() or "",
             "url": w.url().toString() or "",
             "handled": False,
-            "expected_images": int(result["count"]),
+            "expected_images": len(items),
         }
         self.status_message.emit("💾 正在极速提取当前整话高清原图（复刻 QQ 浏览器整页保存）...")
         self._ch_save_timeout.start(18000)
@@ -3239,6 +3374,7 @@ class BrowserPane(QWidget):
             return
         ctx = self._ch_save_ctx
         if not ctx or ctx.get("handled"):
+            dl.cancel()
             return
         ctx["dl"] = dl
 
@@ -3269,8 +3405,20 @@ class BrowserPane(QWidget):
                 self._start_scroll_save_chapter(ctx["view"], keep_translation=False)
 
         dl.isFinishedChanged.connect(_on_done)
+        if dl.state() == QWebEngineDownloadRequest.DownloadState.DownloadRequested:
+            dl.accept()
         if dl.isFinished():
             _on_done()
+
+    def _cancel_chapter_html_save(self):
+        ctx, self._ch_save_ctx = self._ch_save_ctx, None
+        if ctx is None:
+            return
+        self._ch_save_timeout.stop()
+        if ctx.get("dl") is not None and not ctx["dl"].isFinished():
+            ctx["dl"].cancel()
+        shutil.rmtree(ctx["tmp_dir"], ignore_errors=True)
+        self._reset_chapter_export_ui()
 
     def _on_chapter_html_save_timeout(self):
         ctx = self._ch_save_ctx
@@ -3317,6 +3465,7 @@ class BrowserPane(QWidget):
         }
         self.btn_autoscroll.setEnabled(False)
         self.btn_save_chapter.setEnabled(False)
+        self.btn_kanfan_export_ai.setEnabled(False)
         self.btn_snip.setEnabled(False)
         self.btn_snap.setEnabled(False)
         self.btn_stop_and_slice.setText("⏹ 停止并立即保存")
@@ -3328,7 +3477,7 @@ class BrowserPane(QWidget):
         if keep_translation:
             if self._kanfan_visible:
                 view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(true);")
-        elif self._kanfan_cfg.get("hide_overlay_on_capture", True):
+        else:
             view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(false);")
 
         self._inspect_scroll_capture(view)
@@ -3342,10 +3491,12 @@ class BrowserPane(QWidget):
         cleanup_dir="",
         fallback_view=None,
         expected_images=0,
+        origin=None,
     ):
         self._ch_export_busy = True
         self.btn_save_chapter.setEnabled(False)
-        self.btn_save_chapter.setText("⏳ 打包中...")
+        self.btn_kanfan_export_ai.setEnabled(False)
+        self.btn_save_chapter.setText(" 打包中")
         worker = _ChapterExportWorker(
             mode=mode,
             payload=payload,
@@ -3356,27 +3507,44 @@ class BrowserPane(QWidget):
             expected_images=expected_images,
         )
         self._ch_export_worker = worker
+        origin = origin or fallback_view
+        self._ch_export_origin = (origin, getattr(origin, "_chapter_document", None)) if origin is not None else None
         worker.finished_ok.connect(self._on_chapter_export_done)
-        worker.need_scroll_fallback.connect(
-            lambda reason, v=fallback_view, u=source_url: self._on_chapter_export_fallback(reason, v, u)
-        )
+        worker.need_scroll_fallback.connect(self._on_chapter_export_fallback)
         worker.failed.connect(self._on_chapter_export_failed)
         worker.start()
 
     def _reset_chapter_export_ui(self):
         self._ch_export_busy = False
-        self.btn_save_chapter.setText("💾 存整话")
+        self._ch_export_origin = None
+        self.btn_save_chapter.setText(" 存整话")
         self.btn_save_chapter.setEnabled(not self._scroll_active and not self._kf_chap_active)
+        self.btn_kanfan_export_ai.setEnabled(not self._scroll_active and not self._kf_chap_active)
 
-    def _on_chapter_export_fallback(self, reason, view, source_url):
+    def _export_origin_is_current(self):
+        if self._workspace_closed:
+            return False
+        if self._ch_export_origin is None:
+            return True
+        view, document = self._ch_export_origin
+        return self.tabs.currentWidget() is view and getattr(view, "_chapter_document", None) is document
+
+    def _on_chapter_export_fallback(self, reason):
+        if self.sender() is not self._ch_export_worker or self._workspace_closed:
+            return
+        view = self._ch_export_origin[0] if self._export_origin_is_current() and self._ch_export_origin else None
         self._reset_chapter_export_ui()
-        self.status_message.emit(f"⚡ {reason}")
-        if (isinstance(view, WEB_VIEWS) and not sip.isdeleted(view) and self.tabs.indexOf(view) >= 0
-                and view.url().toString() == source_url):
+        if view is not None:
+            self.status_message.emit(reason)
             self._start_scroll_save_chapter(view, keep_translation=False)
 
     def _on_chapter_export_done(self, res):
+        if self.sender() is not self._ch_export_worker or self._workspace_closed:
+            return
+        current = self._export_origin_is_current()
         self._reset_chapter_export_ui()
+        if not current:
+            return
         chapter_dir = res.get("chapter_dir", "")
         raw_cnt = res.get("raw_count", 0)
         sheet_cnt = res.get("sheet_count", 0)
@@ -3386,6 +3554,7 @@ class BrowserPane(QWidget):
             "local_images": "本地原图整理",
             "scroll_capture": "滚屏无缝长图",
             "scroll_translated": "滚屏含译文版",
+            "translated_ai": "原图与译文",
         }
         mode_cn = mode_map.get(res.get("mode", ""), "整话导出")
         capture = res.get("scroll_capture")
@@ -3409,14 +3578,16 @@ class BrowserPane(QWidget):
         box = QMessageBox(self)
         box.setWindowTitle(f"💾 {result_label}")
         box.setIcon(QMessageBox.Icon.Information)
-        box.setText(
-            f"模式：{mode_cn}\n"
-            f"图片数量：{raw_cnt} 张（01_原图）\n"
-            f"AI 读图页：{sheet_cnt} 张（02_AI读图页）\n\n"
-            + (f"滚屏进度：{capture['page_percent']}%。请检查末尾与未加载的画面。\n\n" if partial else "")
-            +
-            f"保存路径（已自动复制到剪贴板，直接 Ctrl+V 发给 AI）：\n{chapter_dir}"
-        )
+        if res.get("mode") == "translated_ai":
+            box.setText(f"{raw_cnt} 张原图与译文图 · {sheet_cnt} 张 AI 读图页\n"
+                        f"{res.get('bubble_count', 0)} 条中文台词\n\n"
+                        f"路径已复制到剪贴板\n{chapter_dir}")
+        else:
+            incomplete = f"滚屏进度：{capture['page_percent']}%。请检查末尾与未加载的画面。\n\n" if partial else ""
+            box.setText(
+                f"{mode_cn} · {raw_cnt} 张图 · {sheet_cnt} 张 AI 读图页\n\n"
+                f"{incomplete}路径已复制到剪贴板\n{chapter_dir}"
+            )
         btn_open = box.addButton("📂 打开文件夹", QMessageBox.ButtonRole.ActionRole)
         box.addButton("确定", QMessageBox.ButtonRole.AcceptRole)
         box.exec()
@@ -3424,7 +3595,12 @@ class BrowserPane(QWidget):
             self._open_export_dir(chapter_dir)
 
     def _on_chapter_export_failed(self, err):
+        if self.sender() is not self._ch_export_worker or self._workspace_closed:
+            return
+        current = self._export_origin_is_current()
         self._reset_chapter_export_ui()
+        if not current:
+            return
         self.status_message.emit(f"❌ 存整话失败：{err}")
         QMessageBox.warning(self, "存整话失败", f"未能保存当前整话：\n{err}")
 
@@ -3432,6 +3608,9 @@ class BrowserPane(QWidget):
         """按 ESC 时优先取消当前吸格、一键译整话或自动滚屏"""
         if self._kf_chap_active:
             self.stop_kanfan_chapter(return_to_start=True, finished=False)
+            return True
+        if self._chapter_preload:
+            self._cancel_chapter_preload(restore=True)
             return True
         if self._scroll_active:
             self._finish_auto_scroll(cancelled=True)
@@ -3461,11 +3640,34 @@ class BrowserPane(QWidget):
             self.tabs.setTabToolTip(idx, title)
 
     def _on_url_changed(self, view, qurl):
+        if getattr(view, "_chapter_url", None) != qurl:
+            view._chapter_url = QUrl(qurl)
+            self._chapter_document_left(view)
         if self.tabs.currentWidget() is view:
             self.url_edit.setText(qurl.toString())
 
+    def _chapter_document_left(self, view):
+        view._chapter_document = object()
+        if self._translated_chapter and self._translated_chapter["view"] is view:
+            self._translated_chapter = None
+        self._cancel_chapter_view_tasks(view, restore=False)
+
+    def _cancel_chapter_view_tasks(self, view, *, restore):
+        if self._kf_chap_job and self._kf_chap_job["view"] is view:
+            self.stop_kanfan_chapter(return_to_start=restore, finished=False)
+        if self._chapter_preload and self._chapter_preload["view"] is view:
+            self._cancel_chapter_preload(restore=restore)
+        if self._ch_save_ctx and self._ch_save_ctx["view"] is view:
+            self._cancel_chapter_html_save()
+        if self._scroll_view is view and self._scroll_mode in ("export", "export_translated"):
+            self._finish_auto_scroll(cancelled=True)
+
     def _on_tab_changed(self, idx):
         w = self.tabs.widget(idx)
+        previous = getattr(self, "_previous_chapter_tab", None)
+        self._previous_chapter_tab = w
+        if previous is not None and previous is not w:
+            self._cancel_chapter_view_tasks(previous, restore=True)
         if isinstance(w, WEB_VIEWS):
             self.url_edit.setText(w.url().toString())
             self.lbl_zoom.setText(f"{int(round(w.zoomFactor() * 100))}%")
@@ -3479,8 +3681,7 @@ class BrowserPane(QWidget):
         w = self.tabs.widget(idx)
         if w is self._scroll_view:
             self._finish_auto_scroll(cancelled=True)
-        if w is self._kf_chap_view:
-            self.stop_kanfan_chapter(return_to_start=False, finished=False)
+        self._chapter_document_left(w)
         self._dispose_tab(idx)
 
     def _navigate_from_bar(self):

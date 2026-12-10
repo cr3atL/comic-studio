@@ -116,8 +116,55 @@ def clear_white_speech_bubbles_only(bgr: np.ndarray, ocr: LocalComicOCR) -> tupl
     return cleaned, len(cleared_bubbles) + fallback_fills
 
 
+def _floating_footer_cut(bgr, paper, top, bottom):
+    """Find a short grayscale text strip isolated below the body by white rows."""
+    height, width = paper.shape
+    if bottom > height - 4:
+        return bottom
+    lower_band = max(top + 80, bottom - int(height * .22), height - int(height * .30))
+    ink_rows = np.flatnonzero(~paper[lower_band:bottom].all(axis=1)) + lower_band
+    min_gap = max(8, round(width * .01))
+    gaps = np.flatnonzero(np.diff(ink_rows) > min_gap)
+    if not gaps.size:
+        return bottom
+
+    # Keep the entire last artwork row at the upper edge of the separator.
+    cut = int(ink_rows[gaps[-1]]) + 1
+    start = int(ink_rows[gaps[-1] + 1])
+    text_height = bottom - start
+    if not 6 <= text_height <= min(height * .09, width * .14):
+        return bottom
+    if (~paper[cut - 3:cut]).mean(axis=1).min() < .45:
+        return bottom
+
+    glyphs = bgr[start:bottom]
+    if np.any(glyphs.max(axis=2) - glyphs.min(axis=2) > 8):
+        return bottom
+    ink = ~paper[start:bottom]
+    if ink.mean() > .16:
+        return bottom
+    columns = np.flatnonzero(ink.any(axis=0))
+    left, right = columns[0], columns[-1] + 1
+    if left < width * .10 or right > width * .90:
+        return bottom
+    if not max(text_height * 1.8, width * .07) <= right - left <= width * .60:
+        return bottom
+
+    # Separated glyphs with dark cores are distinguishable from solid labels,
+    # thin rules, and framed inset artwork. Preserve ambiguous content.
+    dark = glyphs.max(axis=2) <= 180
+    edges = np.flatnonzero(np.diff(np.r_[False, dark.any(axis=0), False]))
+    letter_count = 0
+    for begin, end in zip(edges[::2], edges[1::2]):
+        if end - begin > 1.7 * text_height:
+            return bottom
+        if dark[:, begin:end].any(axis=1).sum() >= text_height * .55:
+            letter_count += 1
+    return cut if 3 <= letter_count <= 24 else bottom
+
+
 def safe_white_margin_crop(bgr: np.ndarray) -> tuple[np.ndarray, dict]:
-    """零切头安全去纯白边（仅裁画框外纯白纸底与纯白底漂浮气泡带）。"""
+    """Crop pure exterior paper and isolated grayscale lettering below the frame."""
     h, w = bgr.shape[:2]
     info = {"orig": (w, h), "cropped": (w, h)}
 
@@ -127,6 +174,8 @@ def safe_white_margin_crop(bgr: np.ndarray) -> tuple[np.ndarray, dict]:
     sat = max_c.astype(np.int16) - min_c.astype(np.int16)
 
     pure_white = (min_c >= 248) & (sat <= 8)
+    if pure_white.all():
+        return bgr.copy(), info
 
     col_pw = pure_white.mean(axis=0)
     x1, x2 = 0, w
@@ -137,14 +186,8 @@ def safe_white_margin_crop(bgr: np.ndarray) -> tuple[np.ndarray, dict]:
 
     sub = bgr[:, x1:x2]
     sh, sw = sub.shape[:2]
-    sb, sg, sr = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
-    s_min = np.minimum(np.minimum(sb, sg), sr)
-    s_max = np.maximum(np.maximum(sb, sg), sr)
-    s_sat = s_max.astype(np.int16) - s_min.astype(np.int16)
-
-    s_pw = (s_min >= 248) & (s_sat <= 8)
-    row_pw = s_pw.mean(axis=1)
-    is_gutter_row = row_pw == 1.0
+    s_pw = pure_white[:, x1:x2]
+    is_gutter_row = s_pw.all(axis=1)
 
     y1, y2 = 0, sh
     max_top_cut = int(sh * 0.36)
@@ -162,16 +205,14 @@ def safe_white_margin_crop(bgr: np.ndarray) -> tuple[np.ndarray, dict]:
     if bot_run >= 4:
         y2 = max(y1 + min(40, sh), sh - bot_run)
 
+    y2 = _floating_footer_cut(sub, s_pw, y1, y2)
     final = sub[y1:y2, :]
-    fh, fw = final.shape[:2]
-    f_min = final.min(axis=2)
-    f_sat = final.max(axis=2).astype(np.int16) - f_min.astype(np.int16)
-    f_pw = (f_min >= 248) & (f_sat <= 8)
-    fc_pw = f_pw.mean(axis=0)
+    fw = final.shape[1]
+    f_pw = s_pw[y1:y2].all(axis=0)
     fx1, fx2 = 0, fw
-    while fx1 < int(fw * 0.08) and fc_pw[fx1] == 1.0:
+    while fx1 < int(fw * 0.08) and f_pw[fx1]:
         fx1 += 1
-    while fx2 > int(fw * 0.92) and fc_pw[fx2 - 1] == 1.0:
+    while fx2 > int(fw * 0.92) and f_pw[fx2 - 1]:
         fx2 -= 1
 
     out = final[:, fx1:fx2].copy()
