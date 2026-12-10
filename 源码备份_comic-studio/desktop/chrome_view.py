@@ -318,9 +318,14 @@ class ChromeView(QWidget):
     def _mouse(self, event, kind):
         buttons = {Qt.MouseButton.LeftButton: "left", Qt.MouseButton.RightButton: "right",
                    Qt.MouseButton.MiddleButton: "middle"}
+        held = event.buttons()
+        button = event.button()
+        if kind == "mouseMoved":
+            # Qt moves report NoButton; Chrome's scrollbar drag also needs the held button name.
+            button = next((key for key in buttons if held & key), Qt.MouseButton.NoButton)
         pos = event.position() / self._zoom
         self.send("Input.dispatchMouseEvent", {"type": kind, "x": pos.x(), "y": pos.y(),
-                  "button": buttons.get(event.button(), "none"), "buttons": int(event.buttons().value) & 7,
+                  "button": buttons.get(button, "none"), "buttons": held.value & 7,
                   "clickCount": self._press_count if kind != "mouseMoved" else 0,
                   "modifiers": self._modifiers(event)})
         event.accept()
