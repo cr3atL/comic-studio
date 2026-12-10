@@ -1,0 +1,614 @@
+{
+  "video_effects": {
+    "幻影 II": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/971332/14e6364b3a6a1485f2583bdfc32b9f9a",
+      "effect_id": "971332",
+      "transparent_params": "",
+      "aigc_current_artifact_cnt": 0,
+      "render_index": 0,
+      "disable_effect_faces": [],
+      "request_id": "",
+      "algorithm_artifact_path": "",
+      "category_name": "收藏",
+      "aigc_current_artifact_path": "",
+      "common_keyframes": [],
+      "value": 1,
+      "category_id": "107",
+      "enable_video_mask_shadow": true,
+      "enable_video_mask_stroke": true,
+      "track_render_index": 0,
+      "type": "video_effect",
+      "bind_segment_id": "",
+      "sub_type": 0,
+      "id": "B70CCC7A-AE94-488f-B39D-7C825427AE15",
+      "effect_mask": [],
+      "adjust_params": [
+        {
+          "value": 1,
+          "name": "effects_adjust_speed",
+          "default_value": 1
+        }
+      ],
+      "item_effect_type": 0,
+      "source_platform": 0,
+      "resource_id": "6898958754792870413",
+      "version": "",
+      "formula_id": "",
+      "enable_mask": true,
+      "platform": "all",
+      "covering_relation_change": 0,
+      "name": "幻影 II"
+    },
+    "水波纹": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/1068390/61ab10b10def92e31b0400ac87e43088",
+      "effect_id": "1068390",
+      "transparent_params": "",
+      "aigc_current_artifact_cnt": 0,
+      "render_index": 0,
+      "disable_effect_faces": [],
+      "request_id": "20240304113900B835DEBA136B59CD6865",
+      "algorithm_artifact_path": "",
+      "category_name": "收藏",
+      "aigc_current_artifact_path": "",
+      "common_keyframes": [],
+      "value": 1,
+      "category_id": "107",
+      "enable_video_mask_shadow": true,
+      "enable_video_mask_stroke": true,
+      "track_render_index": 0,
+      "type": "video_effect",
+      "bind_segment_id": "",
+      "sub_type": 0,
+      "id": "E972B446-AFD2-432b-868A-3F8659191E3E",
+      "effect_mask": [],
+      "adjust_params": [
+        {
+          "value": 0.61,
+          "name": "effects_adjust_speed",
+          "default_value": 0.33
+        },
+        {
+          "value": 1,
+          "name": "effects_adjust_distortion",
+          "default_value": 1
+        }
+      ],
+      "item_effect_type": 0,
+      "source_platform": 0,
+      "resource_id": "6940173521905521159",
+      "version": "",
+      "formula_id": "",
+      "enable_mask": true,
+      "platform": "all",
+      "covering_relation_change": 0,
+      "name": "水波纹"
+    },
+    "震动": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/634075/d11532bfbfbd6f9af59026c2c42f2570",
+      "effect_id": "634075",
+      "transparent_params": "",
+      "aigc_current_artifact_cnt": 0,
+      "render_index": 0,
+      "disable_effect_faces": [],
+      "request_id": "",
+      "algorithm_artifact_path": "",
+      "category_name": "画面特效",
+      "aigc_current_artifact_path": "",
+      "common_keyframes": [],
+      "value": 1,
+      "category_id": "100000",
+      "enable_video_mask_shadow": true,
+      "enable_video_mask_stroke": true,
+      "track_render_index": 0,
+      "type": "video_effect",
+      "bind_segment_id": "",
+      "sub_type": 0,
+      "id": "679FA037-1F3A-4864-A20C-6B09FBE6986A",
+      "effect_mask": [],
+      "adjust_params": [
+        {
+          "value": 0.66,
+          "name": "effects_adjust_speed",
+          "default_value": 0.33
+        },
+        {
+          "value": 0.45,
+          "name": "effects_adjust_intensity",
+          "default_value": 0.5
+        }
+      ],
+      "item_effect_type": 0,
+      "source_platform": 0,
+      "resource_id": "6761645818723176968",
+      "version": "",
+      "formula_id": "",
+      "enable_mask": true,
+      "platform": "all",
+      "covering_relation_change": 0,
+      "name": "震动"
+    },
+    "波纹色差": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/634285/57d2f602616ff3f9ce589e2b3150e364",
+      "effect_id": "634285",
+      "transparent_params": "",
+      "aigc_current_artifact_cnt": 0,
+      "render_index": 0,
+      "disable_effect_faces": [],
+      "request_id": "",
+      "algorithm_artifact_path": "",
+      "category_name": "画面特效",
+      "aigc_current_artifact_path": "",
+      "common_keyframes": [],
+      "value": 1,
+      "category_id": "100000",
+      "enable_video_mask_shadow": true,
+      "enable_video_mask_stroke": true,
+      "track_render_index": 0,
+      "type": "video_effect",
+      "bind_segment_id": "",
+      "sub_type": 0,
+      "id": "99431E0E-A5CA-42b7-8F2F-14146633B7D0",
+      "effect_mask": [],
+      "adjust_params": [
+        {
+          "value": 0.78,
+          "name": "effects_adjust_intensity",
+          "default_value": 1
+        },
+        {
+          "value": 0.33,
+          "name": "effects_adjust_speed",
+          "default_value": 0.33
+        },
+        {
+          "value": 0.6,
+          "name": "effects_adjust_horizontal_chromatic",
+          "default_value": 0.6
+        }
+      ],
+      "item_effect_type": 0,
+      "source_platform": 0,
+      "resource_id": "6709347834690277892",
+      "version": "",
+      "formula_id": "",
+      "enable_mask": true,
+      "platform": "all",
+      "covering_relation_change": 0,
+      "name": "波纹色差"
+    },
+    "冲刺 III": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/634981/a2794140abd30a19ba136059f9f89e88",
+      "effect_id": "634981",
+      "transparent_params": "",
+      "aigc_current_artifact_cnt": 0,
+      "render_index": 0,
+      "disable_effect_faces": [],
+      "request_id": "",
+      "algorithm_artifact_path": "",
+      "category_name": "画面特效",
+      "aigc_current_artifact_path": "",
+      "common_keyframes": [],
+      "value": 1,
+      "category_id": "100000",
+      "enable_video_mask_shadow": true,
+      "enable_video_mask_stroke": true,
+      "track_render_index": 0,
+      "type": "video_effect",
+      "bind_segment_id": "",
+      "sub_type": 0,
+      "id": "AD8DF51A-6943-4bf3-A873-7EDC19DB3625",
+      "effect_mask": [],
+      "adjust_params": [],
+      "item_effect_type": 0,
+      "source_platform": 0,
+      "resource_id": "6774324121783243271",
+      "version": "",
+      "formula_id": "",
+      "enable_mask": true,
+      "platform": "all",
+      "covering_relation_change": 0,
+      "name": "冲刺 III"
+    },
+    "模糊": {
+      "source_platform": 1,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7399495140399746304/abb0b0e8472b73a42e796086c708d216",
+      "category_name": "画面特效",
+      "id": "10F055B3-FE34-45bb-950C-E0DF63AA9ABB",
+      "render_index": 11000,
+      "category_id": "100000",
+      "resource_id": "7399495140399746304",
+      "name": "模糊",
+      "value": 1,
+      "type": "video_effect",
+      "effect_id": "7399495140399746304",
+      "adjust_params": [
+        {
+          "default_value": 0.5,
+          "name": "effects_adjust_blur",
+          "value": 0.5
+        }
+      ]
+    },
+    "震动屏闪": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7399493027170880808/c83c072fdbd9921701f12498c0c00cfc",
+      "category_name": "画面特效",
+      "id": "C2EE9907-6063-4784-9D75-75C62410DAE5",
+      "category_id": "100000",
+      "resource_id": "7399493027170880808",
+      "name": "震动屏闪",
+      "type": "video_effect",
+      "value": 1,
+      "source_platform": 1,
+      "adjust_params": [
+        {
+          "default_value": 0.5,
+          "name": "effects_adjust_luminance",
+          "value": 0.76
+        },
+        {
+          "default_value": 0.3,
+          "name": "effects_adjust_speed",
+          "value": 0.3
+        },
+        {
+          "default_value": 0.7,
+          "name": "effects_adjust_intensity",
+          "value": 0.7
+        },
+        {
+          "default_value": 0.7,
+          "name": "effects_adjust_range",
+          "value": 0.7
+        }
+      ],
+      "effect_id": "7399493027170880808"
+    },
+    "灵魂出窍": {
+      "apply_target_type": 2,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7399496594908908840/bdde01aa2f40928e559e798cd23afad4",
+      "category_name": "画面特效",
+      "sub_type": 3,
+      "id": "EE03E5FA-73CE-4c98-AB7A-BA59E01FD95C",
+      "category_id": "1111",
+      "request_id": "20260819010058000000000000291438D",
+      "resource_id": "7399496594908908840",
+      "name": "灵魂出窍",
+      "type": "video_effect",
+      "value": 1,
+      "source_platform": 1,
+      "adjust_params": [
+        {
+          "default_value": 0.33,
+          "name": "effects_adjust_speed",
+          "value": 0.33
+        },
+        {
+          "default_value": 1,
+          "name": "effects_adjust_range",
+          "value": 1
+        },
+        {
+          "default_value": 0.2,
+          "name": "effects_adjust_volume",
+          "value": 0.2
+        }
+      ],
+      "effect_id": "7399496594908908840"
+    },
+    "动感心跳": {
+      "source_platform": 1,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7663393901432311065/6dd7ea42fed4cc0a9453a7cea566ea52",
+      "category_name": "动感",
+      "id": "B8A38122-576C-45e1-99E9-AF691A713A1B",
+      "render_index": 11000,
+      "category_id": "7730",
+      "request_id": "20260815032023A20B6D753666A826E187",
+      "resource_id": "7663393901432311065",
+      "name": "动感心跳",
+      "value": 1,
+      "type": "video_effect",
+      "effect_id": "7663393901432311065",
+      "adjust_params": [
+        {
+          "default_value": 0.5,
+          "name": "effects_adjust_speed",
+          "value": 0.5
+        }
+      ]
+    }
+  },
+  "transitions": {
+    "拉远": {
+      "is_ai_transition": false,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/6724226338418332167/9661d5321722495c0a98959a0d617b0f",
+      "category_name": "",
+      "duration": 1000000,
+      "category_id": "100000",
+      "request_id": "202606280009430642A7723C6A5250ECBF",
+      "is_overlap": false,
+      "video_path": "",
+      "source_platform": 1,
+      "type": "transition",
+      "id": "F142CB10-5536-47d4-8400-E021FDF29817",
+      "third_resource_id": "6724226338418332167",
+      "resource_id": "6724226338418332167",
+      "name": "拉远",
+      "task_id": "",
+      "effect_id": "6724226338418332167",
+      "platform": "all"
+    },
+    "放射": {
+      "is_ai_transition": false,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/6724239584663704071/06cc8d49c558d57e21207f68a6a7dbc0",
+      "category_name": "",
+      "duration": 533333,
+      "category_id": "100000",
+      "request_id": "202606280009430642A7723C6A5250ECBF",
+      "is_overlap": true,
+      "video_path": "",
+      "source_platform": 1,
+      "type": "transition",
+      "id": "960AB212-CF03-4290-97CF-05A7809EA8BB",
+      "third_resource_id": "6724239584663704071",
+      "resource_id": "6724239584663704071",
+      "name": "放射",
+      "task_id": "",
+      "effect_id": "6724239584663704071",
+      "platform": "all"
+    },
+    "眨眼": {
+      "is_ai_transition": false,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/6864867302936941064/bf695506c8091f7a01ee7b1323a4d601",
+      "category_name": "",
+      "duration": 466666,
+      "category_id": "100000",
+      "request_id": "",
+      "is_overlap": true,
+      "video_path": "",
+      "source_platform": 1,
+      "type": "transition",
+      "id": "18901C1F-5851-4915-9638-7E334000D09B",
+      "third_resource_id": "6864867302936941064",
+      "resource_id": "6864867302936941064",
+      "name": "眨眼",
+      "task_id": "",
+      "effect_id": "6864867302936941064",
+      "platform": "all"
+    },
+    "推近": {
+      "is_ai_transition": false,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/6724226861666144779/4d5a316f2eae582e7d0604b47feb8c32",
+      "category_name": "",
+      "duration": 800000,
+      "category_id": "100000",
+      "request_id": "202606280009430642A7723C6A5250ECBF",
+      "is_overlap": false,
+      "video_path": "",
+      "source_platform": 1,
+      "type": "transition",
+      "id": "9910E10E-3CDF-499c-87BB-6E900B997C86",
+      "third_resource_id": "6724226861666144779",
+      "resource_id": "6724226861666144779",
+      "name": "推近",
+      "task_id": "",
+      "effect_id": "6724226861666144779",
+      "platform": "all"
+    },
+    "横向震动": {
+      "is_ai_transition": false,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7403329110597964340/c3c9b35342f9cc1daa938cb512a71baa",
+      "category_name": "transitions",
+      "duration": 1000000,
+      "category_id": "100000",
+      "request_id": "",
+      "is_overlap": true,
+      "video_path": "",
+      "source_platform": 1,
+      "type": "transition",
+      "id": "96D4375F-4B9E-4d47-9AD3-C2DBCC3A4259",
+      "third_resource_id": "7403329110597964340",
+      "resource_id": "7403329110597964340",
+      "name": "横向震动",
+      "task_id": "",
+      "effect_id": "7403329110597964340",
+      "platform": "all"
+    },
+    "泛光": {
+      "source_platform": 1,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/6914112263645303303/c978e2e22e9a9768813f5fd8d486b792",
+      "effect_id": "6914112263645303303",
+      "id": "6EF594C4-A0C3-4af8-BC46-003C2ED9002C",
+      "duration": 266666,
+      "category_id": "100000",
+      "third_resource_id": "6914112263645303303",
+      "is_overlap": true,
+      "resource_id": "6914112263645303303",
+      "name": "泛光",
+      "type": "transition"
+    },
+    "叠化": {
+      "source_platform": 1,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/6724845717472416269/33d3a1ad16e89a4e2c9b6d45e3ec7aa1",
+      "effect_id": "6724845717472416269",
+      "id": "C754A67E-65BD-4828-946A-C59D93F27417",
+      "duration": 266666,
+      "category_id": "100000",
+      "request_id": "20260826160243CD9DF5B999E8A373BEDA",
+      "is_overlap": true,
+      "resource_id": "6724845717472416269",
+      "name": "叠化",
+      "type": "transition",
+      "third_resource_id": "6724845717472416269"
+    },
+    "震动 II": {
+      "source_platform": 1,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7195815265337086520/f5685f90de96d6541417f0331f84de8a",
+      "effect_id": "7195815265337086520",
+      "id": "FBAD17D7-01DC-4af2-8646-E893D53E8A35",
+      "duration": 333333,
+      "category_id": "100000",
+      "request_id": "202608142021101E54C254A2E732CE929D",
+      "is_overlap": true,
+      "resource_id": "7195815265337086520",
+      "name": "震动 II",
+      "type": "transition",
+      "third_resource_id": "7195815265337086520"
+    },
+    "竖向模糊": {
+      "source_platform": 1,
+      "path": "$LOCALAPPDATA/JianyingPro/User Data/Cache/effect/7125661387568714247/cda4099e3f207ef1509f27d0b1ab01c1",
+      "effect_id": "7125661387568714247",
+      "id": "D8C18745-0ED2-4be7-B07E-FF0F98905000",
+      "duration": 200000,
+      "category_id": "100000",
+      "third_resource_id": "7125661387568714247",
+      "is_overlap": true,
+      "resource_id": "7125661387568714247",
+      "name": "竖向模糊",
+      "type": "transition"
+    }
+  },
+  "sfx_catalog": {
+    "爆炸_撞击": {
+      "id": "爆炸_撞击",
+      "label": "爆炸·撞击",
+      "orig_name": "汽车猛烈撞击混泥土墙壁或桥墩的声音效果",
+      "filename": "爆炸_撞击.wav",
+      "duration": 2.2,
+      "volume": 1.35,
+      "offset_sec": -0.03
+    },
+    "系统_科技提示": {
+      "id": "系统_科技提示",
+      "label": "系统·科技提示",
+      "orig_name": "电子音",
+      "filename": "系统_科技提示.wav",
+      "duration": 1.16,
+      "volume": 0.95,
+      "offset_sec": -0.06
+    },
+    "水滴_冷场惊悚": {
+      "id": "水滴_冷场惊悚",
+      "label": "水滴·冷场惊悚",
+      "orig_name": "一滴水滴声",
+      "filename": "水滴_冷场惊悚.wav",
+      "duration": 0.68,
+      "volume": 0.95,
+      "offset_sec": -0.01
+    },
+    "枪声_射击": {
+      "id": "枪声_射击",
+      "label": "枪声·射击",
+      "orig_name": "手枪开枪声",
+      "filename": "枪声_射击.wav",
+      "duration": 0.74,
+      "volume": 1.3,
+      "offset_sec": -0.06
+    },
+    "挥刀_出招": {
+      "id": "挥刀_出招",
+      "label": "挥刀·出招",
+      "orig_name": "挥毒掌",
+      "filename": "挥刀_出招.wav",
+      "duration": 0.67,
+      "volume": 1.25,
+      "offset_sec": -0.06
+    },
+    "冲击转场": {
+      "id": "冲击转场",
+      "label": "冲击转场",
+      "orig_name": "重低音冲击撞击声音效",
+      "filename": "冲击转场.wav",
+      "duration": 2.2,
+      "volume": 1.2,
+      "offset_sec": -0.32
+    },
+    "雷声_压迫": {
+      "id": "雷声_压迫",
+      "label": "雷声·压迫",
+      "orig_name": "下雨打雷声",
+      "filename": "雷声_压迫.wav",
+      "duration": 2.2,
+      "volume": 1.15,
+      "offset_sec": -0.06
+    },
+    "跑步_追逐": {
+      "id": "跑步_追逐",
+      "label": "跑步·追逐",
+      "orig_name": "跑步音效",
+      "filename": "跑步_追逐.wav",
+      "duration": 2.2,
+      "volume": 0.95,
+      "offset_sec": -0.06
+    },
+    "发抖_紧张": {
+      "id": "发抖_紧张",
+      "label": "发抖·紧张",
+      "orig_name": "男性的呼吸声音",
+      "filename": "发抖_紧张.wav",
+      "duration": 2.2,
+      "volume": 0.95,
+      "offset_sec": -0.06
+    },
+    "咚_重音震惊": {
+      "id": "咚_重音震惊",
+      "label": "咚·重音震惊",
+      "orig_name": "综艺嘭字幕音效震撼出场",
+      "filename": "咚_重音震惊.wav",
+      "duration": 1.08,
+      "volume": 1.25,
+      "offset_sec": -0.02
+    },
+    "呼_甩镜": {
+      "id": "呼_甩镜",
+      "label": "呼·甩镜",
+      "orig_name": "“呼”的转场音效",
+      "filename": "呼_甩镜.wav",
+      "duration": 1.21,
+      "volume": 1.0,
+      "offset_sec": -0.21
+    },
+    "唰_闪切": {
+      "id": "唰_闪切",
+      "label": "唰·闪切",
+      "orig_name": "唰",
+      "filename": "唰_闪切.wav",
+      "duration": 0.23,
+      "volume": 1.05,
+      "offset_sec": -0.01
+    },
+    "拍打_打脸": {
+      "id": "拍打_打脸",
+      "label": "拍打·打脸",
+      "orig_name": "打击音效",
+      "filename": "拍打_打脸.wav",
+      "duration": 1.6,
+      "volume": 1.25,
+      "offset_sec": -0.06
+    },
+    "预设_轻转折": {
+      "id": "预设_轻转折",
+      "label": "预设·轻转折",
+      "orig_name": "低沉转场音效",
+      "filename": "预设_轻转折.wav",
+      "duration": 2.08,
+      "volume": 1.0,
+      "offset_sec": -0.32
+    },
+    "预设_轻甩入": {
+      "id": "预设_轻甩入",
+      "label": "预设·轻甩入",
+      "orig_name": "嗖",
+      "filename": "预设_轻甩入.wav",
+      "duration": 1.99,
+      "volume": 1.05,
+      "offset_sec": -0.32
+    }
+  }
+}

@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>漫创工坊 ComicStudio — 本地全流程漫剧创作台</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 左侧导航栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">漫</div>
+        <div>
+          <div class="brand-title">漫创工坊</div>
+          <div class="brand-sub">本地离线 · 全功能工作台</div>
+        </div>
+      </div>
+
+      <div class="project-box">
+        <label class="field-label">当前项目</label>
+        <select id="projectSelect" class="input-ctrl"></select>
+        <div class="project-actions">
+          <button id="btnNewProject" class="btn btn-sm btn-secondary">+ 新建</button>
+          <button id="btnDelProject" class="btn btn-sm btn-danger-ghost">删除</button>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="dual">
+          <span class="nav-ico">📖</span><span>边看边写·双栏</span>
+        </button>
+        <button class="nav-item" data-tab="storyboard">
+          <span class="nav-ico">🗂️</span><span>分镜总览</span>
+          <span id="badgePanelCount" class="nav-badge">0</span>
+        </button>
+        <button class="nav-item" data-tab="slice">
+          <span class="nav-ico">✂️</span><span>漫画智能切图</span>
+        </button>
+        <button class="nav-item" data-tab="video">
+          <span class="nav-ico">🎬</span><span>视频抽帧去重</span>
+        </button>
+        <button class="nav-item" data-tab="inpaint">
+          <span class="nav-ico">🧹</span><span>AI 无痕擦字</span>
+        </button>
+        <button class="nav-item" data-tab="upscale">
+          <span class="nav-ico">✨</span><span>Real-ESRGAN 超分</span>
+        </button>
+        <button class="nav-item" data-tab="typeset">
+          <span class="nav-ico">💬</span><span>嵌字与配音</span>
+        </button>
+        <button class="nav-item" data-tab="jianying">
+          <span class="nav-ico">🎞️</span><span>剪映草稿导出</span>
+        </button>
+        <div class="nav-divider"></div>
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-ico">⚙️</span><span>引擎状态与设置</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="miniStatus" class="mini-status">正在检测本地引擎...</div>
+      </div>
+    </aside>
+
+    <!-- 右侧主工作区 -->
+    <main class="main-area">
+      <header class="topbar">
+        <div>
+          <h1 id="pageTitle" class="page-title">分镜总览</h1>
+          <div id="pageMeta" class="page-meta">当前项目：0 张分镜 · 预计总时长 0.0 秒</div>
+        </div>
+        <div class="topbar-actions">
+          <label class="btn btn-secondary">
+            + 导入分镜图
+            <input id="quickUploadInput" type="file" accept="image/*" multiple hidden />
+          </label>
+          <button id="btnTopExport" class="btn btn-primary">一键导出剪映草稿</button>
+        </div>
+      </header>
+
+      <div class="content-scroll">
+        <!-- 0. 边看边写·双栏创作 -->
+        <section id="tab-dual" class="tab-panel active">
+          <div class="dual-layout">
+            <!-- 左半区：漫画阅读与拉框截图 -->
+            <div class="dual-left card">
+              <div class="dual-toolbar">
+                <label class="btn btn-sm btn-secondary">
+                  📂 打开本地漫画
+                  <input id="readerFilesInput" type="file" accept="image/*" multiple hidden />
+                </label>
+                <button id="btnCaptureScreen" class="btn btn-sm btn-secondary">🖥️ 捕获漫画网页/窗口</button>
+                <button id="btnStopScreen" class="btn btn-sm btn-danger-ghost hidden">停止捕获</button>
+                <button id="btnToggleSnip" class="btn btn-sm btn-primary">✂️ 开启拉框截图 (Alt+S)</button>
+                <div class="zoom-group">
+                  <button id="btnZoomOut" class="btn btn-sm btn-secondary">-</button>
+                  <span id="zoomLabel">100%</span>
+                  <button id="btnZoomIn" class="btn btn-sm btn-secondary">+</button>
+                </div>
+              </div>
+              <div id="readerStage" class="reader-stage">
+                <div id="readerEmpty" class="reader-empty">
+                  <div style="font-size:36px;margin-bottom:8px;">📖</div>
+                  <div style="font-weight:600;margin-bottom:6px;">一边看漫画，一边写文案并拉框截图</div>
+                  <div class="hint-text" style="margin-top:0;">
+                    1. 点击上方「打开本地漫画」加载整话漫画图，或点击「捕获漫画网页/窗口」同步快看/B漫等网页<br/>
+                    2. 点击「开启拉框截图 (Alt+S)」，在漫画上直接拖框，松手即自动截取并填入右侧当前行<br/>
+                    3. 也支持在任意地方截图后，在右侧直接按 <code>Ctrl+V</code> 秒粘贴到当前行
+                  </div>
+                </div>
+                <div id="readerImagesContainer" class="reader-images hidden"></div>
+                <video id="readerScreenVideo" class="reader-video hidden" autoplay playsinline muted></video>
+                <div id="snipOverlay" class="snip-overlay hidden">
+                  <div id="snipBox" class="snip-box hidden"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 右半区：分镜文案表格 -->
+            <div class="dual-right card">
+              <div class="dual-toolbar">
+                <button id="btnAddBlankRow" class="btn btn-sm btn-primary">+ 新增行</button>
+                <button id="btnImportScript" class="btn btn-sm btn-secondary">📝 导入文案分行</button>
+                <button id="btnDownloadImages" class="btn btn-sm btn-secondary">⬇️ 下载图片</button>
+                <button id="btnDownloadText" class="btn btn-sm btn-secondary">⬇️ 下载文案</button>
+                <select id="batchKeyframeSelect" class="input-ctrl" style="width:auto;padding:5px 8px;font-size:12px;">
+                  <option value="">批量设关键帧...</option>
+                  <option value="default">跟随导出默认</option>
+                  <option value="up">全部上移</option>
+                  <option value="down">全部下移</option>
+                  <option value="zoom_in">全部推进放大</option>
+                  <option value="zoom_out">全部拉远缩小</option>
+                  <option value="left">全部左移</option>
+                  <option value="right">全部右移</option>
+                  <option value="none">全部静止</option>
+                </select>
+                <div class="word-count-badge">总字数：<strong id="totalWordCount">0</strong></div>
+              </div>
+              <div class="dual-table-wrap">
+                <table class="dual-table">
+                  <thead>
+                    <tr>
+                      <th style="width:52px;">ID</th>
+                      <th style="width:155px;">分镜截图</th>
+                      <th style="width:128px;">关键帧 / 时长</th>
+                      <th>解说文案（选中行后可直接 Ctrl+V 贴图）</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dualTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 1. 分镜总览 -->
+        <section id="tab-storyboard" class="tab-panel">
+          <div id="emptyStoryboard" class="empty-state hidden">
+            <div class="empty-ico">🖼️</div>
+            <h3>当前项目还没有分镜图片</h3>
+            <p>你可以直接导入本地图片，或使用左侧「漫画智能切图」「视频抽帧去重」批量生成分镜。</p>
+            <div class="empty-btns">
+              <label class="btn btn-primary">
+                导入分镜图片
+                <input id="emptyUploadInput" type="file" accept="image/*" multiple hidden />
+              </label>
+              <button class="btn btn-secondary" onclick="switchTab('slice')">去切漫画长图</button>
+              <button class="btn btn-secondary" onclick="switchTab('video')">去抽视频帧</button>
+            </div>
+          </div>
+          <div id="storyboardGrid" class="panel-grid"></div>
+        </section>
+
+        <!-- 2. 漫画智能切图 -->
+        <section id="tab-slice" class="tab-panel">
+          <div class="card">
+            <h2 class="card-title">漫画长图智能切图</h2>
+            <p class="card-desc">上传条漫或整页长图，自动识别空白/纯色分镜缝隙并切分为独立分镜，直接加入当前项目。</p>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label class="field-label">选择漫画长图 (PNG / JPG / WEBP)</label>
+                <input id="sliceFile" type="file" accept="image/*" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">切分模式</label>
+                <select id="sliceMode" class="input-ctrl">
+                  <option value="auto">智能留白缝隙检测（推荐）</option>
+                  <option value="fixed">按固定高度等分切割</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">单张最小高度 (px)</label>
+                <input id="sliceMinH" type="number" value="320" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">单张最大高度 (px)</label>
+                <input id="sliceMaxH" type="number" value="1800" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">留白检测灵敏度 (标准差阈值)</label>
+                <input id="sliceStd" type="number" step="0.5" value="8" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">固定高度模式步长 (px)</label>
+                <input id="sliceFixedH" type="number" value="1280" class="input-ctrl" />
+              </div>
+              <div class="form-group checkbox-group">
+                <label><input id="sliceTrim" type="checkbox" checked /> 自动裁掉每张分镜上下多余白边</label>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btnRunSlice" class="btn btn-primary">开始智能切图并加入分镜</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 视频抽帧去重 -->
+        <section id="tab-video" class="tab-panel">
+          <div class="card">
+            <h2 class="card-title">视频抽帧与相似帧去重</h2>
+            <p class="card-desc">基于 OpenCV 从漫剧/参考视频中提取关键画面，自动过滤静止重复帧，一键生成分镜库。</p>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label class="field-label">选择视频文件 (MP4 / MOV / MKV / AVI)</label>
+                <input id="videoFile" type="file" accept="video/*" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">每秒采样帧数 (FPS)</label>
+                <input id="videoFps" type="number" step="0.5" value="1.0" min="0.2" max="10" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">相似帧去重阈值 (0.80 ~ 0.99)</label>
+                <input id="videoSim" type="number" step="0.01" value="0.92" min="0.7" max="0.99" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">最多提取帧数</label>
+                <input id="videoMax" type="number" value="80" min="1" max="500" class="input-ctrl" />
+              </div>
+              <div class="form-group checkbox-group">
+                <label><input id="videoDedup" type="checkbox" checked /> 开启智能相似帧去重</label>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btnRunVideo" class="btn btn-primary">开始抽帧去重并加入分镜</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. AI 无痕擦字 -->
+        <section id="tab-inpaint" class="tab-panel">
+          <div class="editor-layout">
+            <div class="editor-sidebar card">
+              <h3 class="card-title">AI 擦字控制</h3>
+              <div class="form-group">
+                <label class="field-label">选择分镜</label>
+                <select id="inpaintPanelSelect" class="input-ctrl"></select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">修补引擎</label>
+                <select id="inpaintEngine" class="input-ctrl">
+                  <option value="lama">LaMa 深度学习模型（高质量·推荐）</option>
+                  <option value="fast">OpenCV 快速修补（毫秒级）</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">画笔粗细：<span id="brushSizeVal">28</span> px</label>
+                <input id="brushSize" type="range" min="6" max="120" value="28" class="range-ctrl" />
+              </div>
+              <div class="btn-stack">
+                <button id="btnRunInpaint" class="btn btn-primary">执行 AI 擦除</button>
+                <button id="btnUndoMask" class="btn btn-secondary">撤销上一笔涂抹</button>
+                <button id="btnClearMask" class="btn btn-secondary">清空涂抹蒙版</button>
+                <button id="btnRevertInpaint" class="btn btn-danger-ghost">还原为原始图片</button>
+              </div>
+              <p class="hint-text">提示：在右侧图片上按住鼠标左键涂抹需要消除的台词、气泡或水印（红色半透明区域），点击「执行 AI 擦除」即可自动无痕填补。</p>
+            </div>
+            <div class="editor-stage card">
+              <div class="canvas-wrap" id="inpaintCanvasWrap">
+                <canvas id="inpaintBaseCanvas"></canvas>
+                <canvas id="inpaintMaskCanvas"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Real-ESRGAN 超分 -->
+        <section id="tab-upscale" class="tab-panel">
+          <div class="card">
+            <h2 class="card-title">Real-ESRGAN 动漫画质超分</h2>
+            <p class="card-desc">直接调用本机 Vulkan GPU 加速版 Real-ESRGAN，一键提升模糊漫画图的清晰度与线条锐度。</p>
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="field-label">选择超分模型</label>
+                <select id="upscaleModel" class="input-ctrl"></select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">放大倍率</label>
+                <select id="upscaleScale" class="input-ctrl">
+                  <option value="4">4x 超清放大</option>
+                  <option value="2">2x 快速放大 (仅 animevideov3)</option>
+                  <option value="3">3x 放大 (仅 animevideov3)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">作用范围</label>
+                <select id="upscaleTarget" class="input-ctrl">
+                  <option value="all">当前项目全部未处理/所有分镜</option>
+                </select>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btnRunUpscale" class="btn btn-primary">开始高清超分</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. 嵌字与配音 -->
+        <section id="tab-typeset" class="tab-panel">
+          <div class="two-col">
+            <!-- 左：漫画多语言嵌字 -->
+            <div class="card">
+              <h2 class="card-title">多语言漫画嵌字</h2>
+              <p class="card-desc">在右侧/下方预览图上点击即可定位气泡坐标，支持中/英/日/韩/泰字体。</p>
+              <div class="form-grid">
+                <div class="form-group full">
+                  <label class="field-label">选择分镜</label>
+                  <select id="typesetPanelSelect" class="input-ctrl"></select>
+                </div>
+                <div class="form-group full">
+                  <label class="field-label">嵌字台词（支持换行）</label>
+                  <textarea id="typesetText" rows="3" class="input-ctrl" placeholder="输入要写入漫画画面的台词..."></textarea>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">字体</label>
+                  <select id="typesetFont" class="input-ctrl"></select>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">字号 (px)</label>
+                  <input id="typesetSize" type="number" value="36" min="12" max="160" class="input-ctrl" />
+                </div>
+                <div class="form-group">
+                  <label class="field-label">文字颜色</label>
+                  <input id="typesetColor" type="color" value="#111111" class="input-ctrl color-ctrl" />
+                </div>
+                <div class="form-group">
+                  <label class="field-label">描边颜色</label>
+                  <input id="typesetStrokeColor" type="color" value="#ffffff" class="input-ctrl color-ctrl" />
+                </div>
+                <div class="form-group checkbox-group full">
+                  <label><input id="typesetBg" type="checkbox" checked /> 绘制白色圆角对话底框</label>
+                </div>
+              </div>
+              <div class="typeset-preview-box">
+                <div class="hint-text">点击下方图片设置文字中心位置（当前：<span id="typesetPosLabel">X 50%, Y 85%</span>）</div>
+                <div class="typeset-img-wrap" id="typesetImgWrap">
+                  <img id="typesetPreviewImg" alt="preview" />
+                  <div id="typesetMarker" class="pos-marker"></div>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button id="btnRunTypeset" class="btn btn-primary">应用嵌字到当前分镜</button>
+                <button id="btnRevertTypeset" class="btn btn-danger-ghost">还原原图</button>
+              </div>
+            </div>
+
+            <!-- 右：Edge-TTS 批量配音 -->
+            <div class="card">
+              <h2 class="card-title">Edge-TTS 批量配音与对齐</h2>
+              <p class="card-desc">根据每个分镜填写的旁白/解说文案，免费批量生成高拟真配音并自动同步分镜时长。</p>
+              <div class="form-grid">
+                <div class="form-group full">
+                  <label class="field-label">配音音色</label>
+                  <select id="ttsVoice" class="input-ctrl"></select>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">语速</label>
+                  <select id="ttsRate" class="input-ctrl">
+                    <option value="-15%">较慢 (-15%)</option>
+                    <option value="+0%" selected>正常 (+0%)</option>
+                    <option value="+10%">稍快 (+10%)</option>
+                    <option value="+20%">快节奏漫剧 (+20%)</option>
+                    <option value="+30%">极速解说 (+30%)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="field-label">音调</label>
+                  <select id="ttsPitch" class="input-ctrl">
+                    <option value="-5Hz">低沉 (-5Hz)</option>
+                    <option value="+0Hz" selected>标准 (+0Hz)</option>
+                    <option value="+5Hz">清亮 (+5Hz)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="card-actions">
+                <button id="btnRunTtsAll" class="btn btn-primary">一键为全部有文案的分镜生成配音</button>
+              </div>
+              <div class="divider"></div>
+              <div id="ttsPanelList" class="tts-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 7. 剪映草稿导出 -->
+        <section id="tab-jianying" class="tab-panel">
+          <div class="card">
+            <h2 class="card-title">一键导出剪映 PC 草稿</h2>
+            <p class="card-desc">自动将所有分镜图、TTS 配音、字幕和运镜关键帧打包写入你的剪映草稿目录，打开剪映即可直接微调导出成片。</p>
+            <div class="form-grid">
+              <div class="form-group">
+                <label class="field-label">画幅比例</label>
+                <select id="jyAspect" class="input-ctrl">
+                  <option value="9:16">9:16 竖屏 (1080×1920 · 抖音/快手)</option>
+                  <option value="16:9">16:9 横屏 (1920×1080 · B站/西瓜)</option>
+                  <option value="4:3">4:3 复古漫剧 (1440×1080)</option>
+                  <option value="3:4">3:4 图文比例 (1080×1440)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">自动运镜关键帧</label>
+                <select id="jyMotion" class="input-ctrl">
+                  <option value="alternate_y">一上一下交替匀速运镜（漫剧推荐）</option>
+                  <option value="zoom_in">缓慢推进放大 (Zoom In)</option>
+                  <option value="zoom_out">缓慢拉远全景 (Zoom Out)</option>
+                  <option value="none">无运镜（静止画面）</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="field-label">无配音分镜默认时长 (秒)</label>
+                <input id="jyDefaultDur" type="number" step="0.5" value="3.5" min="1" max="30" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">背景音乐 BGM（可选）</label>
+                <input id="jyBgmFile" type="file" accept="audio/*" class="input-ctrl" />
+              </div>
+              <div class="form-group">
+                <label class="field-label">BGM 音量 (0.05 ~ 1.0)</label>
+                <input id="jyBgmVol" type="number" step="0.05" value="0.18" min="0.05" max="1.0" class="input-ctrl" />
+              </div>
+              <div class="form-group checkbox-group">
+                <label><input id="jySubtitles" type="checkbox" checked /> 自动写入同步字幕轨</label>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btnRunExportJy" class="btn btn-primary">立即生成剪映草稿</button>
+            </div>
+            <div id="jyResultBox" class="result-box hidden"></div>
+          </div>
+        </section>
+
+        <!-- 8. 环境设置 -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="card">
+            <h2 class="card-title">本地引擎检测状态</h2>
+            <div id="statusBadges" class="status-grid"></div>
+          </div>
+          <div class="card" style="margin-top: 16px;">
+            <h2 class="card-title">路径与目录配置</h2>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label class="field-label">项目数据存储目录（默认 D 盘）</label>
+                <input id="setDataDir" type="text" class="input-ctrl" />
+              </div>
+              <div class="form-group full">
+                <label class="field-label">剪映草稿导出目录</label>
+                <input id="setJyDir" type="text" class="input-ctrl" />
+              </div>
+              <div class="form-group full">
+                <label class="field-label">Real-ESRGAN 可执行文件路径（只读复用）</label>
+                <input id="setEsrganExe" type="text" class="input-ctrl" />
+              </div>
+              <div class="form-group full">
+                <label class="field-label">LaMa 擦字模型路径（只读复用）</label>
+                <input id="setLamaPath" type="text" class="input-ctrl" />
+              </div>
+              <div class="form-group full">
+                <label class="field-label">多语言字体目录（只读复用）</label>
+                <input id="setFontsDir" type="text" class="input-ctrl" />
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btnSaveSettings" class="btn btn-primary">保存配置</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 全局 Loading 遮罩 -->
+  <div id="loadingOverlay" class="loading-overlay hidden">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <div id="loadingText">正在处理中，请稍候...</div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

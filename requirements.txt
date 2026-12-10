@@ -1,0 +1,10 @@
+aiohttp
+edge-tts
+Flask
+Flask-Cors
+numpy
+opencv-python
+Pillow
+PyCryptodome
+PyQt6
+PyQt6-WebEngine

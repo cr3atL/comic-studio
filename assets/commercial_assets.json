@@ -1,0 +1,1356 @@
+{
+  "local_visuals": {
+    "effect": {
+      "冲击·金色火花": {
+        "category": "战斗与元素",
+        "filename": "冲击·金色火花.mov",
+        "duration": 0.5833333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/fire_01.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "挥砍·冰蓝弧光": {
+        "category": "战斗与元素",
+        "filename": "挥砍·冰蓝弧光.mov",
+        "duration": 0.5833333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/slash_02.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "雷电·蓝紫电弧": {
+        "category": "战斗与元素",
+        "filename": "雷电·蓝紫电弧.mov",
+        "duration": 0.75,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/spark_01.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "爆发·橙红火团": {
+        "category": "战斗与元素",
+        "filename": "爆发·橙红火团.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/flame_04.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "烟尘·灰雾扩散": {
+        "category": "战斗与元素",
+        "filename": "烟尘·灰雾扩散.mov",
+        "duration": 1.1666666666666667,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/smoke_06.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "划痕·三道白色斜光": {
+        "category": "战斗与元素",
+        "filename": "划痕·三道白色斜光.mov",
+        "duration": 0.5833333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/scratch_01.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "魔法·紫色法阵": {
+        "category": "魔法与科幻",
+        "filename": "魔法·紫色法阵.mov",
+        "duration": 1.0833333333333333,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/magic_01.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "传送·蓝色能量涡": {
+        "category": "魔法与科幻",
+        "filename": "传送·蓝色能量涡.mov",
+        "duration": 1.0,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/twirl_03.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "护盾·青色光环": {
+        "category": "魔法与科幻",
+        "filename": "护盾·青色光环.mov",
+        "duration": 1.0,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/circle_03.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "系统·蓝白横向光芒": {
+        "category": "魔法与科幻",
+        "filename": "系统·蓝白横向光芒.mov",
+        "duration": 0.75,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/flare_01.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "发现·金色星芒": {
+        "category": "情绪与强调",
+        "filename": "发现·金色星芒.mov",
+        "duration": 0.75,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/star_07.png",
+          "license": "CC0-1.0"
+        }
+      },
+      "心动·粉色爱心": {
+        "category": "情绪与强调",
+        "filename": "心动·粉色爱心.mov",
+        "duration": 1.0,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Kenney",
+          "url": "https://kenney.nl/assets/particle-pack",
+          "original": "PNG/symbol_01.png",
+          "license": "CC0-1.0"
+        }
+      }
+    },
+    "transition": {
+      "水平擦除·从左到右": {
+        "category": "擦除与开合",
+        "filename": "水平擦除·从左到右.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/WipeRight01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "水平擦除·从右到左": {
+        "category": "擦除与开合",
+        "filename": "水平擦除·从右到左.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/WipeLeft01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "垂直擦除·从下到上": {
+        "category": "擦除与开合",
+        "filename": "垂直擦除·从下到上.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/WipeUp01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "斜线擦除·斜切": {
+        "category": "擦除与开合",
+        "filename": "斜线擦除·斜切.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Slash01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "圆形虹膜·中心开合": {
+        "category": "擦除与开合",
+        "filename": "圆形虹膜·中心开合.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Circle01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "星形虹膜·中心开合": {
+        "category": "擦除与开合",
+        "filename": "星形虹膜·中心开合.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Star01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "颗粒溶解·随机散点": {
+        "category": "纹理与节奏",
+        "filename": "颗粒溶解·随机散点.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Dissolve01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "墨滴融化·向下流淌": {
+        "category": "纹理与节奏",
+        "filename": "墨滴融化·向下流淌.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Melt01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "横向拼片·错位展开": {
+        "category": "纹理与节奏",
+        "filename": "横向拼片·错位展开.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/SplitH01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "竖向条纹·错位展开": {
+        "category": "纹理与节奏",
+        "filename": "竖向条纹·错位展开.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Barcode01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "风车旋切·扇叶合拢": {
+        "category": "纹理与节奏",
+        "filename": "风车旋切·扇叶合拢.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Pinwheel01/",
+          "license": "CC0-1.0"
+        }
+      },
+      "电视关屏·光点收放": {
+        "category": "纹理与节奏",
+        "filename": "电视关屏·光点收放.mov",
+        "duration": 0.8333333333333334,
+        "width": 640,
+        "height": 640,
+        "source": {
+          "creator": "Screaming Brain Studios",
+          "url": "https://opengameart.org/content/animated-transitions-pack",
+          "original": "Transitions/Television01/",
+          "license": "CC0-1.0"
+        }
+      }
+    }
+  },
+  "sfx_catalog": {
+    "拳击·重击": {
+      "label": "拳击·重击",
+      "category": "打击与破碎",
+      "filename": "拳击·重击.wav",
+      "duration": 0.649042,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactPunch_heavy_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "拳击·闷响": {
+      "label": "拳击·闷响",
+      "category": "打击与破碎",
+      "filename": "拳击·闷响.wav",
+      "duration": 0.401708,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactPunch_medium_001.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "金属·重撞": {
+      "label": "金属·重撞",
+      "category": "打击与破碎",
+      "filename": "金属·重撞.wav",
+      "duration": 0.164771,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactMetal_heavy_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "金属·轻碰": {
+      "label": "金属·轻碰",
+      "category": "打击与破碎",
+      "filename": "金属·轻碰.wav",
+      "duration": 0.248938,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactMetal_light_001.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "玻璃·重击破裂": {
+      "label": "玻璃·重击破裂",
+      "category": "打击与破碎",
+      "filename": "玻璃·重击破裂.wav",
+      "duration": 0.238333,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactGlass_heavy_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "玻璃·轻碰": {
+      "label": "玻璃·轻碰",
+      "category": "打击与破碎",
+      "filename": "玻璃·轻碰.wav",
+      "duration": 0.206708,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactGlass_light_001.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "木板·重撞": {
+      "label": "木板·重撞",
+      "category": "打击与破碎",
+      "filename": "木板·重撞.wav",
+      "duration": 0.310146,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactWood_heavy_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "木板·轻敲": {
+      "label": "木板·轻敲",
+      "category": "打击与破碎",
+      "filename": "木板·轻敲.wav",
+      "duration": 0.262708,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactWood_light_001.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "软物·沉闷落地": {
+      "label": "软物·沉闷落地",
+      "category": "打击与破碎",
+      "filename": "软物·沉闷落地.wav",
+      "duration": 0.526813,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactSoft_heavy_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "金属板·响亮碰撞": {
+      "label": "金属板·响亮碰撞",
+      "category": "打击与破碎",
+      "filename": "金属板·响亮碰撞.wav",
+      "duration": 0.349438,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactPlate_heavy_001.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "镐击·岩石": {
+      "label": "镐击·岩石",
+      "category": "打击与破碎",
+      "filename": "镐击·岩石.wav",
+      "duration": 0.937458,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactMining_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "铃铛·金属鸣响": {
+      "label": "铃铛·金属鸣响",
+      "category": "打击与破碎",
+      "filename": "铃铛·金属鸣响.wav",
+      "duration": 1.480187,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/impactBell_heavy_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·水泥地": {
+      "label": "脚步·水泥地",
+      "category": "脚步与追逐",
+      "filename": "脚步·水泥地.wav",
+      "duration": 0.103021,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_concrete_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·水泥地变奏": {
+      "label": "脚步·水泥地变奏",
+      "category": "脚步与追逐",
+      "filename": "脚步·水泥地变奏.wav",
+      "duration": 0.109896,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_concrete_002.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·草地": {
+      "label": "脚步·草地",
+      "category": "脚步与追逐",
+      "filename": "脚步·草地.wav",
+      "duration": 0.774687,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_grass_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·草地变奏": {
+      "label": "脚步·草地变奏",
+      "category": "脚步与追逐",
+      "filename": "脚步·草地变奏.wav",
+      "duration": 0.689562,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_grass_002.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·雪地": {
+      "label": "脚步·雪地",
+      "category": "脚步与追逐",
+      "filename": "脚步·雪地.wav",
+      "duration": 0.371333,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_snow_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·雪地变奏": {
+      "label": "脚步·雪地变奏",
+      "category": "脚步与追逐",
+      "filename": "脚步·雪地变奏.wav",
+      "duration": 0.371333,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_snow_002.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·木地板": {
+      "label": "脚步·木地板",
+      "category": "脚步与追逐",
+      "filename": "脚步·木地板.wav",
+      "duration": 0.271396,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_wood_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·木地板变奏": {
+      "label": "脚步·木地板变奏",
+      "category": "脚步与追逐",
+      "filename": "脚步·木地板变奏.wav",
+      "duration": 0.2485,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_wood_002.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·地毯": {
+      "label": "脚步·地毯",
+      "category": "脚步与追逐",
+      "filename": "脚步·地毯.wav",
+      "duration": 0.166896,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_carpet_000.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "脚步·地毯变奏": {
+      "label": "脚步·地毯变奏",
+      "category": "脚步与追逐",
+      "filename": "脚步·地毯变奏.wav",
+      "duration": 0.141896,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/impact-sounds",
+        "original": "Audio/footstep_carpet_002.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "房门·打开": {
+      "label": "房门·打开",
+      "category": "拟音与道具",
+      "filename": "房门·打开.wav",
+      "duration": 0.918958,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/doorOpen_1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "房门·合上": {
+      "label": "房门·合上",
+      "category": "拟音与道具",
+      "filename": "房门·合上.wav",
+      "duration": 0.675042,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/doorClose_1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "门闩·金属卡扣": {
+      "label": "门闩·金属卡扣",
+      "category": "拟音与道具",
+      "filename": "门闩·金属卡扣.wav",
+      "duration": 0.261333,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/metalLatch.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "木门·吱呀": {
+      "label": "木门·吱呀",
+      "category": "拟音与道具",
+      "filename": "木门·吱呀.wav",
+      "duration": 0.661042,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/creak1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "书本·打开": {
+      "label": "书本·打开",
+      "category": "拟音与道具",
+      "filename": "书本·打开.wav",
+      "duration": 0.151062,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/bookOpen.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "书本·单次翻页": {
+      "label": "书本·单次翻页",
+      "category": "拟音与道具",
+      "filename": "书本·单次翻页.wav",
+      "duration": 0.768646,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/bookFlip1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "书本·合上": {
+      "label": "书本·合上",
+      "category": "拟音与道具",
+      "filename": "书本·合上.wav",
+      "duration": 0.230604,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/bookClose.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "书本·放在桌面": {
+      "label": "书本·放在桌面",
+      "category": "拟音与道具",
+      "filename": "书本·放在桌面.wav",
+      "duration": 0.276708,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/bookPlace1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "硬币·抓取碰撞": {
+      "label": "硬币·抓取碰撞",
+      "category": "拟音与道具",
+      "filename": "硬币·抓取碰撞.wav",
+      "duration": 0.845521,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/handleCoins.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "衣物·布料摩擦": {
+      "label": "衣物·布料摩擦",
+      "category": "拟音与道具",
+      "filename": "衣物·布料摩擦.wav",
+      "duration": 0.661042,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/cloth1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "皮带·拿起": {
+      "label": "皮带·拿起",
+      "category": "拟音与道具",
+      "filename": "皮带·拿起.wav",
+      "duration": 0.276708,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/beltHandle1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "刀刃·出鞘": {
+      "label": "刀刃·出鞘",
+      "category": "拟音与道具",
+      "filename": "刀刃·出鞘.wav",
+      "duration": 0.399708,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/drawKnife1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "刀刃·快速挥切": {
+      "label": "刀刃·快速挥切",
+      "category": "拟音与道具",
+      "filename": "刀刃·快速挥切.wav",
+      "duration": 0.599542,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/knifeSlice.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "砍劈·短促打击": {
+      "label": "砍劈·短促打击",
+      "category": "拟音与道具",
+      "filename": "砍劈·短促打击.wav",
+      "duration": 0.24025,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/chop.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "铁锅·金属磕碰": {
+      "label": "铁锅·金属磕碰",
+      "category": "拟音与道具",
+      "filename": "铁锅·金属磕碰.wav",
+      "duration": 1.460458,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/metalPot1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "皮革·落地": {
+      "label": "皮革·落地",
+      "category": "拟音与道具",
+      "filename": "皮革·落地.wav",
+      "duration": 0.415083,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/rpg-audio",
+        "original": "Audio/dropLeather.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "系统·双音提示": {
+      "label": "系统·双音提示",
+      "category": "系统与科幻",
+      "filename": "系统·双音提示.wav",
+      "duration": 0.720917,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/twoTone1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "系统·三音提示": {
+      "label": "系统·三音提示",
+      "category": "系统与科幻",
+      "filename": "系统·三音提示.wav",
+      "duration": 0.849,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/threeTone1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "系统·短促高音": {
+      "label": "系统·短促高音",
+      "category": "系统与科幻",
+      "filename": "系统·短促高音.wav",
+      "duration": 0.683542,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/tone1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "系统·下降警告": {
+      "label": "系统·下降警告",
+      "category": "系统与科幻",
+      "filename": "系统·下降警告.wav",
+      "duration": 0.519563,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/highDown.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "系统·上升确认": {
+      "label": "系统·上升确认",
+      "category": "系统与科幻",
+      "filename": "系统·上升确认.wav",
+      "duration": 0.545687,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/highUp.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "能量·低音衰减": {
+      "label": "能量·低音衰减",
+      "category": "系统与科幻",
+      "filename": "能量·低音衰减.wav",
+      "duration": 0.780792,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/lowDown.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "能量·升级蓄力": {
+      "label": "能量·升级蓄力",
+      "category": "系统与科幻",
+      "filename": "能量·升级蓄力.wav",
+      "duration": 0.467313,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/powerUp2.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "能量·亮音充能": {
+      "label": "能量·亮音充能",
+      "category": "系统与科幻",
+      "filename": "能量·亮音充能.wav",
+      "duration": 0.465854,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/powerUp5.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "传送·空间跳跃": {
+      "label": "传送·空间跳跃",
+      "category": "系统与科幻",
+      "filename": "传送·空间跳跃.wav",
+      "duration": 0.467313,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/phaseJump1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "传送·相位上滑": {
+      "label": "传送·相位上滑",
+      "category": "系统与科幻",
+      "filename": "传送·相位上滑.wav",
+      "duration": 0.415063,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/phaserUp2.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "电流·脉冲": {
+      "label": "电流·脉冲",
+      "category": "系统与科幻",
+      "filename": "电流·脉冲.wav",
+      "duration": 1.018792,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/zap1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "电流·三连下降": {
+      "label": "电流·三连下降",
+      "category": "系统与科幻",
+      "filename": "电流·三连下降.wav",
+      "duration": 1.33225,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/zapThreeToneDown.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "科幻·短激光": {
+      "label": "科幻·短激光",
+      "category": "系统与科幻",
+      "filename": "科幻·短激光.wav",
+      "duration": 1.100375,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/laser1.ogg",
+        "license": "CC0-1.0"
+      }
+    },
+    "科幻·长激光": {
+      "label": "科幻·长激光",
+      "category": "系统与科幻",
+      "filename": "科幻·长激光.wav",
+      "duration": 0.971396,
+      "volume": 0.85,
+      "offset_sec": 0,
+      "source": {
+        "creator": "Kenney",
+        "url": "https://kenney.nl/assets/digital-audio",
+        "original": "Audio/laser6.ogg",
+        "license": "CC0-1.0"
+      }
+    }
+  },
+  "director_rules": [
+    {
+      "name": "local",
+      "keywords": [
+        "火焰升腾",
+        "火球",
+        "烈焰"
+      ],
+      "effect": "爆发·橙红火团",
+      "transition": "无",
+      "sfx": "能量·升级蓄力",
+      "fast_pref": null,
+      "want_fast": true,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "扬起烟尘",
+        "尘土飞扬",
+        "烟雾弥漫",
+        "硝烟弥漫"
+      ],
+      "effect": "烟尘·灰雾扩散",
+      "transition": "无",
+      "sfx": "软物·沉闷落地",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "电弧",
+        "闪电劈下",
+        "雷电",
+        "电流窜过"
+      ],
+      "effect": "雷电·蓝紫电弧",
+      "transition": "斜线擦除·斜切",
+      "sfx": "电流·脉冲",
+      "fast_pref": null,
+      "want_fast": true,
+      "want_fx": true,
+      "want_tr": true,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "法阵",
+        "魔法阵",
+        "召唤阵"
+      ],
+      "effect": "魔法·紫色法阵",
+      "transition": "无",
+      "sfx": "能量·亮音充能",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "传送门",
+        "空间跳跃",
+        "瞬间传送",
+        "开启传送"
+      ],
+      "effect": "传送·蓝色能量涡",
+      "transition": "圆形虹膜·中心开合",
+      "sfx": "传送·空间跳跃",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": true,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "护盾",
+        "张开结界",
+        "防护罩"
+      ],
+      "effect": "护盾·青色光环",
+      "transition": "无",
+      "sfx": "能量·亮音充能",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "金光一闪",
+        "光芒一闪"
+      ],
+      "effect": "发现·金色星芒",
+      "transition": "无",
+      "sfx": "系统·短促高音",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "怦然心动",
+        "心动不已"
+      ],
+      "effect": "心动·粉色爱心",
+      "transition": "无",
+      "sfx": "系统·双音提示",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "系统升级",
+        "系统启动",
+        "系统上线"
+      ],
+      "effect": "系统·蓝白横向光芒",
+      "transition": "无",
+      "sfx": "系统·上升确认",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "画面消散",
+        "逐渐消散",
+        "化作碎片消失"
+      ],
+      "effect": "无",
+      "transition": "颗粒溶解·随机散点",
+      "sfx": "能量·低音衰减",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": true,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "关掉电视",
+        "屏幕熄灭",
+        "屏幕关掉"
+      ],
+      "effect": "无",
+      "transition": "电视关屏·光点收放",
+      "sfx": "系统·下降警告",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": true,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "玻璃碎裂",
+        "玻璃碎了",
+        "玻璃炸碎",
+        "玻璃碎了一地"
+      ],
+      "effect": "冲击·金色火花",
+      "transition": "无",
+      "sfx": "玻璃·重击破裂",
+      "fast_pref": null,
+      "want_fast": true,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "推开房门",
+        "打开房门",
+        "门吱呀一声"
+      ],
+      "effect": "无",
+      "transition": "无",
+      "sfx": "房门·打开",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "关上房门",
+        "把门关上"
+      ],
+      "effect": "无",
+      "transition": "无",
+      "sfx": "房门·合上",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "翻了一页",
+        "翻开书",
+        "翻动书页"
+      ],
+      "effect": "无",
+      "transition": "无",
+      "sfx": "书本·单次翻页",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "硬币碰撞",
+        "抓起一把硬币",
+        "扔出硬币"
+      ],
+      "effect": "无",
+      "transition": "无",
+      "sfx": "硬币·抓取碰撞",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "踩在木地板",
+        "木地板上的脚步"
+      ],
+      "effect": "无",
+      "transition": "无",
+      "sfx": "脚步·木地板",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "踏在积雪",
+        "踩过积雪",
+        "踩在雪地"
+      ],
+      "effect": "无",
+      "transition": "无",
+      "sfx": "脚步·雪地",
+      "fast_pref": null,
+      "want_fast": false,
+      "want_fx": false,
+      "want_tr": false,
+      "priority": 11
+    },
+    {
+      "name": "local",
+      "keywords": [
+        "刀光划过",
+        "剑光划过",
+        "弧形刀光"
+      ],
+      "effect": "挥砍·冰蓝弧光",
+      "transition": "无",
+      "sfx": "刀刃·快速挥切",
+      "fast_pref": null,
+      "want_fast": true,
+      "want_fx": true,
+      "want_tr": false,
+      "priority": 11
+    }
+  ]
+}
