@@ -12,12 +12,12 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QToolButton,
     QSlider,
-    QComboBox,
     QMessageBox,
     QScrollArea,
     QWidget,
 )
 from desktop.ai_workers import run_lama_inpaint_subprocess
+from desktop.tool_dialog_theme import ToolComboBox, apply_tool_theme, set_state
 from diagnostics import LOGGER
 
 
@@ -165,33 +165,51 @@ class EraserDialog(QDialog):
         self.image_path = image_path
         self.applied = False
         self._versions = tempfile.TemporaryDirectory(prefix=".eraser-versions-", dir=os.path.dirname(image_path))
-        self.setWindowTitle("AI 无痕擦字 / 去水印 (LaMa)")
-        self.resize(860, 700)
+        self.setWindowTitle("擦除文字与水印")
+        apply_tool_theme(self, 860, 700)
         self._busy = False
         self._thread = None
         self._tmp_mask = None
 
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
         self.toolbar = QWidget()
         bar = QHBoxLayout(self.toolbar)
+        bar.setContentsMargins(0, 0, 0, 0)
 
-        bar.addWidget(QLabel("引擎:"))
-        self.cmb_engine = QComboBox()
-        self.cmb_engine.addItem("LaMa 深度学习模型（高质量）", "lama")
-        self.cmb_engine.addItem("OpenCV 快速修补（毫秒级）", "fast")
+        bar.addWidget(QLabel("引擎"))
+        self.cmb_engine = ToolComboBox()
+        self.cmb_engine.setAccessibleName("擦除引擎")
+        self.cmb_engine.addItem("LaMa 修复", "lama")
+        self.cmb_engine.addItem("OpenCV 快速修补", "fast")
         bar.addWidget(self.cmb_engine)
 
-        bar.addWidget(QLabel("画笔:"))
+        bar.addSpacing(10)
+        bar.addWidget(QLabel("画笔"))
         self.sld_brush = QSlider(Qt.Orientation.Horizontal)
+        self.sld_brush.setAccessibleName("画笔大小")
         self.sld_brush.setRange(8, 120)
         self.sld_brush.setValue(28)
-        self.sld_brush.setFixedWidth(130)
+        self.sld_brush.setMaximumWidth(160)
         self.lbl_brush = QLabel("28px")
         self.sld_brush.valueChanged.connect(self._on_brush)
         bar.addWidget(self.sld_brush)
         bar.addWidget(self.lbl_brush)
+        bar.addStretch()
+        lay.addWidget(self.toolbar)
 
         self.canvas = _MaskCanvas(image_path)
+        scroll = QScrollArea()
+        scroll.setObjectName("imageArea")
+        scroll.viewport().setObjectName("imageViewport")
+        scroll.setWidget(self.canvas)
+        scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(scroll, 1)
+
+        self.lbl_status = QLabel("按住鼠标左键涂抹需要擦除的区域。")
+        self.lbl_status.setWordWrap(True)
+        lay.addWidget(self.lbl_status)
+
         self.edit_tools = QWidget()
         edit_layout = QHBoxLayout(self.edit_tools)
         edit_layout.setContentsMargins(0, 0, 0, 0)
@@ -208,26 +226,14 @@ class EraserDialog(QDialog):
             button.setDefaultAction(action)
             edit_layout.addWidget(button)
         btn_clear = QPushButton("清空")
-        self.btn_run = QPushButton("执行 AI 擦除")
-        self.btn_run.setStyleSheet("background:#10b981;color:#fff;font-weight:bold;padding:6px 14px;border-radius:4px;")
-        btn_close = QPushButton("完成关闭")
-
-        bar.addStretch()
-        bar.addWidget(self.edit_tools)
-        bar.addWidget(btn_clear)
-        bar.addWidget(self.btn_run)
-        bar.addWidget(btn_close)
-        lay.addWidget(self.toolbar)
-
-        scroll = QScrollArea()
-        scroll.setWidget(self.canvas)
-        scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        scroll.setStyleSheet("background:#1e293b;")
-        lay.addWidget(scroll, 1)
-
-        self.lbl_status = QLabel("提示：按住鼠标左键在画面上涂抹需要擦除的台词或水印，然后点击「执行 AI 擦除」。")
-        self.lbl_status.setStyleSheet("color:#475569;")
-        lay.addWidget(self.lbl_status)
+        self.btn_run = QPushButton("执行擦除")
+        self.btn_run.setObjectName("primary")
+        btn_close = QPushButton("完成")
+        edit_layout.addWidget(btn_clear)
+        edit_layout.addStretch()
+        edit_layout.addWidget(self.btn_run)
+        edit_layout.addWidget(btn_close)
+        lay.addWidget(self.edit_tools)
 
         btn_clear.clicked.connect(self.canvas.clear)
         self.btn_run.clicked.connect(self._run_inpaint)
@@ -236,6 +242,7 @@ class EraserDialog(QDialog):
     def _set_busy(self, busy):
         self._busy = busy
         self.toolbar.setEnabled(not busy)
+        self.edit_tools.setEnabled(not busy)
         self.canvas.setEnabled(not busy)
         self.history_actions[0].setEnabled(not busy and self.canvas.history.canUndo())
         self.history_actions[1].setEnabled(not busy and self.canvas.history.canRedo())
@@ -257,7 +264,8 @@ class EraserDialog(QDialog):
 
         engine = self.cmb_engine.currentData()
         self.btn_run.setEnabled(False)
-        self.lbl_status.setText("正在运行 AI 擦除，请稍候...")
+        set_state(self.lbl_status, "state", "")
+        self.lbl_status.setText("正在擦除…")
 
         output = os.path.join(self._versions.name, uuid.uuid4().hex + (os.path.splitext(self.image_path)[1] or ".png"))
         self._set_busy(True)
@@ -275,12 +283,14 @@ class EraserDialog(QDialog):
         self.canvas.change_image(out_path, "擦除图片")
         self._set_busy(False)
         self.btn_run.setEnabled(True)
-        self.lbl_status.setText("✅ 擦除完成！可以继续涂抹其他区域，或点「完成关闭」。")
+        set_state(self.lbl_status, "state", "success")
+        self.lbl_status.setText("擦除完成。可继续涂抹，或点「完成」保存。")
 
     def _on_fail(self, err):
         self._set_busy(False)
         self.btn_run.setEnabled(True)
-        self.lbl_status.setText("❌ 擦除失败")
+        set_state(self.lbl_status, "state", "error")
+        self.lbl_status.setText("擦除失败")
         QMessageBox.critical(self, "擦除失败", err)
 
     def done(self, result):

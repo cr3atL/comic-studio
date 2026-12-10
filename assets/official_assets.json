@@ -1,0 +1,464 @@
+{
+  "version": "1.1.0",
+  "archives": {
+    "media": {
+      "size": 43273701,
+      "sha256": "c41997fdb10061403c6155d26f4c3eebd21cb6831c8a93307d982ca7f1a312f0"
+    },
+    "ocr": {
+      "size": 46289120,
+      "sha256": "50a65e2daf057ad8d3924c87997890973df83bfdbcaa03d9516ff80347bbddb3"
+    }
+  },
+  "packs": {
+    "media": [
+      {
+        "path": "assets/commercial_assets.json",
+        "size": 38590,
+        "sha256": "f81a3232c68074c426dfdfbe0b43afdd9b07546ab91ebe202a336dd7d9f9fe1a"
+      },
+      {
+        "path": "assets/effects/传送·蓝色能量涡.mov",
+        "size": 5471057,
+        "sha256": "c9456b99893a4d3dbae5a6670bdd86d307211558f8d871ecd118d66aa98d3827"
+      },
+      {
+        "path": "assets/effects/冲击·金色火花.mov",
+        "size": 1650676,
+        "sha256": "e5785ce8f1dcda3ebb137d9049f8bd864d8ed5d935c623035e47436f626b9358"
+      },
+      {
+        "path": "assets/effects/划痕·三道白色斜光.mov",
+        "size": 2618110,
+        "sha256": "5947c2535b4c48fa1c36b709f3bd1e067db21bdeb7b8b7d1e41e0010bc6cd8b9"
+      },
+      {
+        "path": "assets/effects/发现·金色星芒.mov",
+        "size": 1080609,
+        "sha256": "055d2ca43182c3cc3235e071bf29ecf1e894d1b6bc855d9e601212fb912290df"
+      },
+      {
+        "path": "assets/effects/心动·粉色爱心.mov",
+        "size": 460009,
+        "sha256": "e81986a111fbf41d94244b2d9bd5110f557e71135534b206bee86870c0d18f40"
+      },
+      {
+        "path": "assets/effects/护盾·青色光环.mov",
+        "size": 3461030,
+        "sha256": "1af4d8bc5b142d6d13d6ee91e8f999c3fd02355e6881eed473bd333ad25708b5"
+      },
+      {
+        "path": "assets/effects/挥砍·冰蓝弧光.mov",
+        "size": 988017,
+        "sha256": "f27f8d4cf69ce7588c4ffb0e980bf10879937c10aa83cf05bad66f17ef992b90"
+      },
+      {
+        "path": "assets/effects/烟尘·灰雾扩散.mov",
+        "size": 2281972,
+        "sha256": "a2d91961fceff971dfcd0c2a98203418a223db3180425f86a913564be0ac1c22"
+      },
+      {
+        "path": "assets/effects/爆发·橙红火团.mov",
+        "size": 1512921,
+        "sha256": "64748ecb89d37ad3429e01d1d3b32a561bceeea92349c558913e0ca6de93e6c6"
+      },
+      {
+        "path": "assets/effects/系统·蓝白横向光芒.mov",
+        "size": 2045042,
+        "sha256": "351abe1f290aa8a1bc65f31bbb2ed260e2163900302d2976abd74e9527981182"
+      },
+      {
+        "path": "assets/effects/雷电·蓝紫电弧.mov",
+        "size": 2612080,
+        "sha256": "aee27f014f3bd7573f6e90bbbd4394da31e39328b8480abd7f627bfd26c6cd67"
+      },
+      {
+        "path": "assets/effects/魔法·紫色法阵.mov",
+        "size": 4846007,
+        "sha256": "a08eea236e6bcf4eda77f2cc02bf1381da274a48e4505067a15ef41f17b8b164"
+      },
+      {
+        "path": "assets/sfx/书本·单次翻页.wav",
+        "size": 147658,
+        "sha256": "81692afe70c1118d078d553024e12efc7fa2b6b03d61d8e0119f0c1aee995871"
+      },
+      {
+        "path": "assets/sfx/书本·合上.wav",
+        "size": 44354,
+        "sha256": "05d0d58b3170e5779fc1d8b208aef825fdf67af054f9e1ad4ce0f1ecda6b3aba"
+      },
+      {
+        "path": "assets/sfx/书本·打开.wav",
+        "size": 29082,
+        "sha256": "e6b7d42a54e1b8fcb84384f56a76c10d33e3da3e43d262e0a03175522ad40827"
+      },
+      {
+        "path": "assets/sfx/书本·放在桌面.wav",
+        "size": 53206,
+        "sha256": "188ee537ba683b65d6cc6d980c8896422e1a44aed56f97dce50b7c1bab09d73e"
+      },
+      {
+        "path": "assets/sfx/传送·相位上滑.wav",
+        "size": 79770,
+        "sha256": "36d4a7e1e85aa8ba8977e42519600742439c4cfa3549860f506f2f077c0ec4e2"
+      },
+      {
+        "path": "assets/sfx/传送·空间跳跃.wav",
+        "size": 89802,
+        "sha256": "89468f2dcd64689ce17c1573d28ff0c67460779e96f0346e0851f5604c2fae16"
+      },
+      {
+        "path": "assets/sfx/刀刃·出鞘.wav",
+        "size": 76822,
+        "sha256": "204afefb198678d6bf63170b5e19aa6eaa5f0816b53dc77a0aa9972b98243025"
+      },
+      {
+        "path": "assets/sfx/刀刃·快速挥切.wav",
+        "size": 115190,
+        "sha256": "64664b7b4b8fed48119509863f33b9e4524e8333c130c05da4a4446d078e9b08"
+      },
+      {
+        "path": "assets/sfx/房门·合上.wav",
+        "size": 129686,
+        "sha256": "46aa90ca4f7b05f9f27fcc615759c91f6dbe0afb9a8c85ce66db7904dccab294"
+      },
+      {
+        "path": "assets/sfx/房门·打开.wav",
+        "size": 176518,
+        "sha256": "e2497b0686653623fea574d7562044ec4c257b80303c608f5d2881b82bf954e6"
+      },
+      {
+        "path": "assets/sfx/拳击·重击.wav",
+        "size": 124694,
+        "sha256": "a500811e14c391a46618454a471a7f500ec07c346dd60724a6ea5bf4b89a49e7"
+      },
+      {
+        "path": "assets/sfx/拳击·闷响.wav",
+        "size": 77206,
+        "sha256": "3b314b1b3f529b631082f8e5095b8dafb1828232ad4041188b19a706e29b33dc"
+      },
+      {
+        "path": "assets/sfx/木板·轻敲.wav",
+        "size": 50518,
+        "sha256": "e3da211874d43e801707095c09f84d2be7ce1e60a028b1939576361ee79f04a0"
+      },
+      {
+        "path": "assets/sfx/木板·重撞.wav",
+        "size": 59626,
+        "sha256": "1820be47dfcaa0fbbec29306ad72b4c7f04386a5c2619fe7d2ece8bb378ae1fd"
+      },
+      {
+        "path": "assets/sfx/木门·吱呀.wav",
+        "size": 126998,
+        "sha256": "02bd1d90dea010e214b05294b3449cc58d0bbb9ec7b6cce35a5260a0e7a72afa"
+      },
+      {
+        "path": "assets/sfx/玻璃·轻碰.wav",
+        "size": 39766,
+        "sha256": "71780bc64f7c4a7a876e8945a3efb8f1c616c772ecd74dfb18a9210dd10d95c6"
+      },
+      {
+        "path": "assets/sfx/玻璃·重击破裂.wav",
+        "size": 45838,
+        "sha256": "fb3e4a15da41aa91791a95251bb846d4beeca5926c247a8b9800cbe63760b7d2"
+      },
+      {
+        "path": "assets/sfx/电流·三连下降.wav",
+        "size": 127974,
+        "sha256": "2d2873041f74bf277e303ae4c39f615cfac0cf99f159554eef44226950172781"
+      },
+      {
+        "path": "assets/sfx/电流·脉冲.wav",
+        "size": 97882,
+        "sha256": "77e091a29449e2dc17f6b319c370285d2316a81ec2a98a444e8c6bd199e49427"
+      },
+      {
+        "path": "assets/sfx/皮带·拿起.wav",
+        "size": 53206,
+        "sha256": "4344c7e2e56f78cb085ba21d4d1948a315cb5c00baa39658bebc5415b21e1b4a"
+      },
+      {
+        "path": "assets/sfx/皮革·落地.wav",
+        "size": 79774,
+        "sha256": "ef2a114892e9a9bb6d2c2eed147fc4381cc6533b14a8785845c954f86e0116aa"
+      },
+      {
+        "path": "assets/sfx/砍劈·短促打击.wav",
+        "size": 46206,
+        "sha256": "178ee50e3fc24b3c9cab874160a5ef61c2f7401ca2ab8f6bd09ed34593befbdf"
+      },
+      {
+        "path": "assets/sfx/硬币·抓取碰撞.wav",
+        "size": 162418,
+        "sha256": "c7314f55bc0170dce8dedc314101da97054de661caed8e83d72f8edcb1f5df5a"
+      },
+      {
+        "path": "assets/sfx/科幻·短激光.wav",
+        "size": 105714,
+        "sha256": "a14c78310bd74a2e21e9412f79bd3f41475d19363485fead39e2032922c775b8"
+      },
+      {
+        "path": "assets/sfx/科幻·长激光.wav",
+        "size": 93332,
+        "sha256": "004c400a28d66f04d1e44a9a3f40240435707429b7fc7a90415d83e8173aca17"
+      },
+      {
+        "path": "assets/sfx/系统·三音提示.wav",
+        "size": 81582,
+        "sha256": "3f728d487818c27459c42716ff01dcb3ddabac026ccf510ae1b76c0855704d89"
+      },
+      {
+        "path": "assets/sfx/系统·上升确认.wav",
+        "size": 52464,
+        "sha256": "7cd237633eb9b5ea95bed11c96d3523026d63782688e1de62ada5ee9bbaad3c6"
+      },
+      {
+        "path": "assets/sfx/系统·下降警告.wav",
+        "size": 49956,
+        "sha256": "2f8707eb21506436ba1fdf6e169b85ae92d46fbca7e11b4c6ab31bc3c246d1a7"
+      },
+      {
+        "path": "assets/sfx/系统·双音提示.wav",
+        "size": 69286,
+        "sha256": "629614bf446a67c3a26359bfa94cb208d25dc09f619528e8f6c90416aa2c92a5"
+      },
+      {
+        "path": "assets/sfx/系统·短促高音.wav",
+        "size": 65698,
+        "sha256": "fee1941d8553c37096db1706a488abd467eda40e54950e326ded790fe423bbd2"
+      },
+      {
+        "path": "assets/sfx/能量·亮音充能.wav",
+        "size": 44800,
+        "sha256": "2242567f309737030ada6f475f6315e11ac341dabd7adcc2a5421ee649d4fffe"
+      },
+      {
+        "path": "assets/sfx/能量·低音衰减.wav",
+        "size": 75034,
+        "sha256": "9ae29845ff1551449bd08f0d6bfdf8e58a069fcaaf36bf6e99965df81698e68f"
+      },
+      {
+        "path": "assets/sfx/能量·升级蓄力.wav",
+        "size": 44940,
+        "sha256": "acd48059672ebc29787de73e8c46bb932053b5b264f75eede9b207d3e766a5f3"
+      },
+      {
+        "path": "assets/sfx/脚步·地毯.wav",
+        "size": 32122,
+        "sha256": "cc80fb599c1cd151559802c8b0ced051236ff03eb88ef7d91cfbd577aca21352"
+      },
+      {
+        "path": "assets/sfx/脚步·地毯变奏.wav",
+        "size": 27322,
+        "sha256": "b6bb347680ee506f3a0d956fdd0f138c39c0116ea4044f2bfeb17d5a81a2b304"
+      },
+      {
+        "path": "assets/sfx/脚步·木地板.wav",
+        "size": 52186,
+        "sha256": "ae4dd311653cb944f6b3d6cf75030007b8fa26a55bf9ed6fe3860009a7c3fc75"
+      },
+      {
+        "path": "assets/sfx/脚步·木地板变奏.wav",
+        "size": 47790,
+        "sha256": "00a053d472381e981a8d650779c01e7ee72fa017e946f6aec10fceea820025dd"
+      },
+      {
+        "path": "assets/sfx/脚步·水泥地.wav",
+        "size": 19858,
+        "sha256": "e71fe1a6a6aad989e72c89d38983db8c93dfa6c79eba4d8bc28d6b7efdae96a9"
+      },
+      {
+        "path": "assets/sfx/脚步·水泥地变奏.wav",
+        "size": 21178,
+        "sha256": "c93b5d7c9fd334a05b07dc6cdd0e7ddc7214c03d79b11c12229833382e1c131f"
+      },
+      {
+        "path": "assets/sfx/脚步·草地.wav",
+        "size": 148818,
+        "sha256": "5870cf053f3be9f042d438bdb6d781dc5ce8b9bc83811e8554662e5456acf43b"
+      },
+      {
+        "path": "assets/sfx/脚步·草地变奏.wav",
+        "size": 132474,
+        "sha256": "67a49cad465a58946fc74b6d0997e2a28ffb148a016a94456572445c20ce4236"
+      },
+      {
+        "path": "assets/sfx/脚步·雪地.wav",
+        "size": 71374,
+        "sha256": "562726524815268f1317381f03ef2a75b20aead96f7b85bbb0aa48341e7904db"
+      },
+      {
+        "path": "assets/sfx/脚步·雪地变奏.wav",
+        "size": 71374,
+        "sha256": "a361a49509f0360b2faa958d7c241b30145a2604f8d3855954707d4b96c164a4"
+      },
+      {
+        "path": "assets/sfx/衣物·布料摩擦.wav",
+        "size": 126998,
+        "sha256": "f2c03c39685e6365a0608e90ae1484f0de7f01b2f3cdea5a740d728e9ae225da"
+      },
+      {
+        "path": "assets/sfx/软物·沉闷落地.wav",
+        "size": 101226,
+        "sha256": "f44d9a504ad8a235006ff865e0f38b2cb69d5671f01891416a0a41b7c0af7f59"
+      },
+      {
+        "path": "assets/sfx/金属·轻碰.wav",
+        "size": 47874,
+        "sha256": "5db55e9b4c3438c621610e01592871b03e9194e446201ea90208f9ba60c45063"
+      },
+      {
+        "path": "assets/sfx/金属·重撞.wav",
+        "size": 31714,
+        "sha256": "4a9f6ce3f487c10596cd961d7f2cfdfc2732bcea7c569c0000c4b0543e5d963d"
+      },
+      {
+        "path": "assets/sfx/金属板·响亮碰撞.wav",
+        "size": 67170,
+        "sha256": "db03560625fc57dc8b5b05f6aa755d7f161395920611862e06378a6c1d671cea"
+      },
+      {
+        "path": "assets/sfx/铁锅·金属磕碰.wav",
+        "size": 280486,
+        "sha256": "23b45c28c6b78abfb41aaebba271ccfbee5c971e40690c776514899afad7954e"
+      },
+      {
+        "path": "assets/sfx/铃铛·金属鸣响.wav",
+        "size": 284274,
+        "sha256": "ca96856139e25c73df8a6fc2303043d6ee3c86d374be86419a620edccaf3a3f8"
+      },
+      {
+        "path": "assets/sfx/镐击·岩石.wav",
+        "size": 180070,
+        "sha256": "edf7699182ddd2eda033047237ed7df8979942fe279d8996a529b83b737c325e"
+      },
+      {
+        "path": "assets/sfx/门闩·金属卡扣.wav",
+        "size": 50254,
+        "sha256": "6a4a50be2390860ad251640dc964e1db524752125e1f54964fed830d17fa25e2"
+      },
+      {
+        "path": "assets/transitions/圆形虹膜·中心开合.mov",
+        "size": 307980,
+        "sha256": "7b79244fb57652e8e75151d732e54ab50b4cf97a75761dbc6ce6d47d31bbcf19"
+      },
+      {
+        "path": "assets/transitions/垂直擦除·从下到上.mov",
+        "size": 131966,
+        "sha256": "d09e65b601eef8074e1039112d7343fd78ccd5387cb09e0a3f27083a316231fe"
+      },
+      {
+        "path": "assets/transitions/墨滴融化·向下流淌.mov",
+        "size": 1040492,
+        "sha256": "9f5c914b7b0cd70e3045c478f871baff791e8058f3c63bfe6b51ff30e4a56ec5"
+      },
+      {
+        "path": "assets/transitions/斜线擦除·斜切.mov",
+        "size": 517358,
+        "sha256": "a97fc5f64eedb6e4323c9f17acfe5062b3f2102018ec855904836c3b1f24b3ec"
+      },
+      {
+        "path": "assets/transitions/星形虹膜·中心开合.mov",
+        "size": 326638,
+        "sha256": "d5ef4d90ad1fb7348087f91d821611be0c4ae243104368234fb76a6765e9e7e3"
+      },
+      {
+        "path": "assets/transitions/横向拼片·错位展开.mov",
+        "size": 276626,
+        "sha256": "ae807ca69fdc336358a3e22103120d5e7e9f3168556fc627664d6ea14450d7c7"
+      },
+      {
+        "path": "assets/transitions/水平擦除·从右到左.mov",
+        "size": 267206,
+        "sha256": "abee01ffd8263704e51481a97347e685d745d0731c38f74cfe6733e0287a3e85"
+      },
+      {
+        "path": "assets/transitions/水平擦除·从左到右.mov",
+        "size": 271846,
+        "sha256": "67c0c203bc3238f90a454740358cb4c664b0d89b3dde966e3714082ffebe18f6"
+      },
+      {
+        "path": "assets/transitions/电视关屏·光点收放.mov",
+        "size": 134840,
+        "sha256": "2e064d3fb0993ecb65840999aecc65b3be88d404b03ea2b2853edc1cee7d4b66"
+      },
+      {
+        "path": "assets/transitions/竖向条纹·错位展开.mov",
+        "size": 456196,
+        "sha256": "8a847b7f73beb18d30b6ddc5eccba7a2913c6bde5ce0a20dda39cdb462a54891"
+      },
+      {
+        "path": "assets/transitions/颗粒溶解·随机散点.mov",
+        "size": 5571940,
+        "sha256": "cf77755629f14613c5a16d8d83bb899c1f9855d6b17276dd048f5ea45d841e8e"
+      },
+      {
+        "path": "assets/transitions/风车旋切·扇叶合拢.mov",
+        "size": 379848,
+        "sha256": "8718008307dfbc25b5996b2b716ef7b39af5142f10ae67ebaec4a7c4a13976f3"
+      },
+      {
+        "path": "assets/素材授权说明.md",
+        "size": 1495,
+        "sha256": "985e9a57f16d75c1ecb219c755ebb238c37002d7150a54a5802c824064f0b36e"
+      }
+    ],
+    "ocr": [
+      {
+        "path": "assets/licenses/PaddleOCR-LICENSE.txt",
+        "size": 11376,
+        "sha256": "3840c5c0c61c294264d2dd77b8777be6ddd90121ef4e0e64abcd22edea581d6e"
+      },
+      {
+        "path": "assets/licenses/RapidOCR-LICENSE.txt",
+        "size": 11422,
+        "sha256": "3e0af25fdd06aa9586ae97adb00ea927ebe5a3805ac77d2d3a81ce5f55693333"
+      },
+      {
+        "path": "assets/licenses/RapidOCR-MODEL_LICENSES.md",
+        "size": 11005,
+        "sha256": "7eb62bd5765467f8b6f1b610054b414c0e21cb9e32b1b70fb487b13363e6798a"
+      },
+      {
+        "path": "assets/ocr_models/ch_PP-OCRv4_det_mobile.onnx",
+        "size": 4745517,
+        "sha256": "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
+      },
+      {
+        "path": "assets/ocr_models/en_PP-OCRv4_rec_mobile.onnx",
+        "size": 7653044,
+        "sha256": "e8770c967605983d1570cdf5352041dfb68fa0c21664f49f47b155abd3e0e318"
+      },
+      {
+        "path": "assets/ocr_models/en_dict.txt",
+        "size": 126,
+        "sha256": "e1f9b09d757e60b89b6c5c701b40e4da62e44f9ff556b73959c50edda12cd530"
+      },
+      {
+        "path": "assets/ocr_models/japan_PP-OCRv4_rec_mobile.onnx",
+        "size": 9753335,
+        "sha256": "e1075a67dba758ecfc7ebc78a10ae61c95ac8fb66a9c86fab5541e33f085cb7a"
+      },
+      {
+        "path": "assets/ocr_models/japan_dict.txt",
+        "size": 17332,
+        "sha256": "1dcfcb41eec90576a945b3084f22ade11ced506e24f14879245b071698f308e8"
+      },
+      {
+        "path": "assets/ocr_models/korean_PP-OCRv4_rec_mobile.onnx",
+        "size": 24067780,
+        "sha256": "ab151ba9065eccd98f884cf4d927db091be86137276392072edd4f9d43ad7426"
+      },
+      {
+        "path": "assets/ocr_models/korean_dict.txt",
+        "size": 14480,
+        "sha256": "aa1fdc8ae8f7cd40a0ec4edb472eb0421e11427e6ccfee9915440742c18b0a20"
+      },
+      {
+        "path": "assets/ocr_models/来源.md",
+        "size": 1999,
+        "sha256": "70089ca38e1547f858083dc830c238cfd1b264e714bd1405b153ac5247490bde"
+      }
+    ]
+  }
+}

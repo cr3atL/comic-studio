@@ -55,7 +55,8 @@ def _extract_onnx_character_dict(onnx_path, fallback_txt=None):
     """直接从 RapidOCR ONNX 文件尾部 protobuf metadata_props 中精确提取内嵌字符表（100% 与输出维度对齐）。"""
     chars = []
     try:
-        raw = open(onnx_path, "rb").read()
+        with open(onnx_path, "rb") as model:
+            raw = model.read()
         key = b"\x0a\x09character\x12"
         idx = raw.rfind(key)
         if idx >= 0:

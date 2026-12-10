@@ -1,0 +1,7 @@
+/commercial_assets.json text eol=lf
+/official_assets.json text eol=lf
+*.md text eol=lf
+licenses/* -text
+# The final line is a literal space in the OCR vocabulary.
+ocr_models/*_dict.txt -text whitespace=-blank-at-eol,-blank-at-eof
+sfx/*.wav binary

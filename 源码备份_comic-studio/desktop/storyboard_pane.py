@@ -9,8 +9,9 @@ import zipfile
 import zlib
 from pathlib import Path
 from PIL import Image
-from PyQt6.QtCore import QEvent, QRectF, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QKeySequence, QPixmap, QAction, QPainter, QPen, QColor
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QRectF, Qt, QThread, QTimer, pyqtSignal, QSize
+from PyQt6.QtGui import QKeySequence, QPixmap, QAction, QPainter, QPen, QColor, QCursor, QTextCursor
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -33,20 +34,27 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QProgressBar,
     QToolButton,
+    QSizePolicy,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
 )
 
 from config import load_settings, write_json_atomic
 from diagnostics import LOGGER
 from desktop.ai_workers import run_upscale, parse_srt_file
 from desktop.eraser_dialog import EraserDialog
+from desktop.ui_icons import make_icon
 from engines.jianying import export_jianying_draft, export_jianying_pack, import_jianying_draft
 from engines.mp4_exporter import panel_duration, export_mp4_video, export_srt_file, generate_cover_image
 from engines.typeset_tts import VOICE_PRESETS, generate_tts_batch
 from engines.handoff import export_handoff_zip, import_handoff_zip
 from engines.smart_director import ASPECT_MAP, auto_direct_panels, load_jianying_templates, panel_motion
 from engines.audio_trim import trim_audio_breath_pauses
+from engines.desensitize import desensitize_image_file
 from engines.auto_cleaner import clean_comic_panel_file
 from engines.local_ocr import LocalComicOCR
+from engines.project_store import create_project, list_projects, make_blank_panel
 from engines.project_history import HISTORY_KEY, ProjectHistory
 
 KEYFRAME_ITEMS = [
@@ -57,9 +65,9 @@ KEYFRAME_ITEMS = [
     ("right", "向右匀速"),
     ("zoom_out", "拉远缩小"),
     ("zoom_in", "推进放大"),
-    ("fast_drop_y", "⚡快甩·竖"),
-    ("fast_whip_x", "⚡快甩·横"),
-    ("fast_slam_zoom", "⚡快砸·急缩"),
+    ("fast_drop_y", "快甩 · 竖"),
+    ("fast_whip_x", "快甩 · 横"),
+    ("fast_slam_zoom", "快砸 · 急缩"),
     ("none", "无运镜"),
 ]
 EFFECT_ITEMS = ["点击选择", "震动+幻影 II", "震动", "幻影 II", "震动屏闪", "波纹色差", "冲刺 III", "灵魂出窍", "模糊", "水波纹", "动感心跳", "无"]
@@ -221,58 +229,75 @@ class _PanelRowWidget(QFrame):
         self.setObjectName("panelRow")
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
-        lay.setSpacing(8)
+        lay.setContentsMargins(10, 10, 12, 10)
+        lay.setSpacing(10)
 
-        # 1. ID 列（序号 + - + ↕）
+        # 1. ID 列（精致圆形序号徽章 + 4 枚克制矢量图标按钮，悬停显色绝不刺眼）
         col_id = QVBoxLayout()
         col_id.setSpacing(4)
         col_id.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.lbl_idx = QLabel(str(index))
+        self.lbl_idx = QLabel(f"{index + 1:02d}")
+        self.lbl_idx.setFixedSize(26, 22)
         self.lbl_idx.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_idx.setStyleSheet("font-weight:bold;color:#475569;font-size:13px;")
-        btn_del = QPushButton("-")
-        btn_add = QPushButton("+")
-        btn_up = QPushButton("↑")
-        btn_dn = QPushButton("↓")
-        for b, bg in ((btn_del, "#ef4444"), (btn_add, "#10b981"), (btn_up, "#38bdf8"), (btn_dn, "#38bdf8")):
-            b.setFixedSize(20, 20)
-            b.setStyleSheet(f"QPushButton{{background:{bg};color:#fff;border:none;border-radius:3px;font-weight:bold;font-size:11px;}}")
-        btn_del.setToolTip("删除本行")
-        btn_add.setToolTip("在下方插入新行")
-        btn_up.setToolTip("上移")
-        btn_dn.setToolTip("下移")
+        self.lbl_idx.setStyleSheet(
+            "background:#f1f5f9;color:#475569;font-weight:bold;font-size:11.5px;border-radius:6px;border:none;"
+        )
+        btn_add = QPushButton()
+        btn_up = QPushButton()
+        btn_dn = QPushButton()
+        btn_del = QPushButton()
+        row_icon_specs = (
+            (btn_add, "plus", "#059669", "#ecfdf5", "#6ee7b7", "在下方插入新行"),
+            (btn_up, "arrow_up", "#0284c7", "#f0f9ff", "#7dd3fc", "上移本行"),
+            (btn_dn, "arrow_down", "#0284c7", "#f0f9ff", "#7dd3fc", "下移本行"),
+            (btn_del, "trash", "#dc2626", "#fef2f2", "#fca5a5", "删除本行"),
+        )
+        for b, ico_nm, h_fg, h_bg, h_bd, tip in row_icon_specs:
+            b.setIcon(make_icon(ico_nm, "#64748b", 13, 1.85))
+            b.setIconSize(QSize(13, 13))
+            b.setFixedSize(24, 24)
+            b.setToolTip(tip)
+            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            b.setStyleSheet(
+                f"QPushButton{{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0px;margin:0px;}}"
+                f"QPushButton:hover{{background:{h_bg};border-color:{h_bd};}}"
+            )
         btn_del.clicked.connect(lambda: self.delete_row.emit(self.panel_id))
         btn_add.clicked.connect(lambda: self.insert_below.emit(self.panel_id))
         btn_up.clicked.connect(lambda: self.move_row.emit(self.panel_id, -1))
         btn_dn.clicked.connect(lambda: self.move_row.emit(self.panel_id, 1))
 
         col_id.addWidget(self.lbl_idx)
-        col_id.addWidget(btn_del)
+        col_id.addSpacing(2)
         col_id.addWidget(btn_add)
         col_id.addWidget(btn_up)
         col_id.addWidget(btn_dn)
+        col_id.addWidget(btn_del)
         col_id.addStretch()
         id_wrap = QWidget()
-        id_wrap.setFixedWidth(30)
+        id_wrap.setFixedWidth(34)
+        id_wrap.setStyleSheet("background:transparent;")
         id_wrap.setLayout(col_id)
         lay.addWidget(id_wrap)
 
-        # 2. 图片缩略图列（含底部 5 个快捷小按钮）
+        # 2. 图片缩略图卡片（深色画布衬托漫画色彩 + 底部柔和快捷操作条）
         img_box = QFrame()
-        img_box.setFixedSize(156, 152)
-        img_box.setStyleSheet("QFrame{background:#f1f5f9;border:1px solid #cbd5e1;border-radius:4px;}")
+        img_box.setFixedSize(166, 156)
+        img_box.setStyleSheet("QFrame{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;}")
         img_lay = QVBoxLayout(img_box)
-        img_lay.setContentsMargins(2, 2, 2, 2)
-        img_lay.setSpacing(2)
+        img_lay.setContentsMargins(4, 4, 4, 4)
+        img_lay.setSpacing(4)
 
-        self.lbl_thumb = QLabel("点击选中\n按 F3 吸格 / F2 框选\n或 Ctrl+V 粘贴")
+        self.lbl_thumb = QLabel()
+        self.lbl_thumb.setToolTip("F3 吸格 · F2 框选 · Ctrl+V 粘贴")
         self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_thumb.setStyleSheet("border:none;color:#64748b;font-size:11px;")
+        self.lbl_thumb.setStyleSheet(
+            "background:#eef2f6;color:#475569;font-size:12px;border:none;border-radius:6px;"
+        )
         img_lay.addWidget(self.lbl_thumb, 1)
 
         tools = QHBoxLayout()
-        tools.setSpacing(2)
+        tools.setSpacing(3)
         t_btns = [
             ("擦", "AI 无痕擦字 (LaMa)", lambda: self.request_erase.emit(self.panel_id)),
             ("超", "Real-ESRGAN 4x 超分", lambda: self.request_upscale.emit(self.panel_id)),
@@ -282,23 +307,27 @@ class _PanelRowWidget(QFrame):
         ]
         for txt, tip, cb in t_btns:
             tb = QPushButton(txt)
-            tb.setFixedSize(26, 20)
+            tb.setFixedSize(29, 22)
             tb.setToolTip(tip)
+            tb.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            hover_bg = "#ef4444" if txt == "删" else "#0ea5e9"
             tb.setStyleSheet(
-                "QPushButton{background:#334155;color:#fff;border:none;border-radius:3px;font-size:10px;}"
-                "QPushButton:hover{background:#0ea5e9;}"
+                f"QPushButton{{background:#ffffff;color:#334155;border:1px solid #cbd5e1;border-radius:5px;"
+                f"padding:0px;margin:0px;font-size:11px;font-weight:bold;text-align:center;}}"
+                f"QPushButton:hover{{background:{hover_bg};color:#ffffff;border-color:{hover_bg};}}"
             )
             tb.clicked.connect(cb)
             tools.addWidget(tb)
         img_lay.addLayout(tools)
         lay.addWidget(img_box)
 
-        # 3. 关键帧 / 特效 / 转场 / 音效 四行青绿色胶囊按钮
+        # 3. 智能着色属性胶囊（未设时呈现柔和浅灰，配置后自动高亮语义色标！）
         ctrl_wrap = QWidget()
-        ctrl_wrap.setFixedWidth(134)
+        ctrl_wrap.setFixedWidth(148)
+        ctrl_wrap.setStyleSheet("background:transparent;")
         ctrl_lay = QVBoxLayout(ctrl_wrap)
-        ctrl_lay.setContentsMargins(0, 2, 0, 2)
-        ctrl_lay.setSpacing(6)
+        ctrl_lay.setContentsMargins(2, 2, 2, 2)
+        ctrl_lay.setSpacing(7)
 
         self.btn_kf = self._make_prop_row(ctrl_lay, "关键帧", self._kf_label(panel.get("keyframe", "default")), self._pick_keyframe)
         self._refresh_framing_label()
@@ -308,49 +337,74 @@ class _PanelRowWidget(QFrame):
 
         dur_row = QHBoxLayout()
         dur_lbl = QLabel("时长")
-        dur_lbl.setStyleSheet("color:#64748b;font-size:11px;")
+        dur_lbl.setStyleSheet("color:#475569;font-size:11.5px;background:transparent;")
         self.lbl_dur = QLabel(f"{panel.get('duration', 3.5):.1f}s")
-        self.lbl_dur.setStyleSheet("color:#0f172a;font-size:11px;font-weight:bold;")
+        self.lbl_dur.setStyleSheet(
+            "background:#f1f5f9;color:#334155;font-size:11px;font-weight:bold;border-radius:4px;padding:1px 6px;"
+        )
         dur_row.addWidget(dur_lbl)
         dur_row.addStretch()
         dur_row.addWidget(self.lbl_dur)
         ctrl_lay.addLayout(dur_row)
         lay.addWidget(ctrl_wrap)
 
-        # 4. 文案编辑大框
+        # 4. 纸感舒适文案编辑区
         self.txt_script = _ScriptTextEdit()
         self.txt_script.setPlainText(panel.get("text") or "")
-        self.txt_script.setPlaceholderText("看着左侧漫画，直接在这里写解说文案...")
-        self.txt_script.setFixedHeight(152)
+        self.txt_script.setPlaceholderText("输入解说文案")
+        self.txt_script.setAccessibleName("解说文案")
+        self.txt_script.setFixedHeight(156)
         self.txt_script.setStyleSheet(
-            "QTextEdit{background:#ffffff;border:1px solid #cbd5e1;border-radius:4px;padding:6px;font-size:13px;color:#0f172a;}"
-            "QTextEdit:focus{border:1.5px solid #0ea5e9;}"
+            "QTextEdit{background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:13.5px;color:#1e293b;}"
+            "QTextEdit:focus{background:#ffffff;border:1.5px solid #0ea5e9;}"
         )
         self.txt_script.focused.connect(lambda: self.selected.emit(self.panel_id))
         self.txt_script.textChanged.connect(self._on_text_changed)
         self.txt_script.image_pasted.connect(lambda pm: self.paste_image.emit(self.panel_id, pm))
         lay.addWidget(self.txt_script, 1)
 
+        self.refresh_prop_styles()
         self.refresh_thumb()
         self.set_selected(False)
 
     def _make_prop_row(self, parent_lay, label, btn_text, slot):
         row = QHBoxLayout()
-        row.setSpacing(4)
+        row.setSpacing(6)
         lbl = QLabel(label)
         lbl.setFixedWidth(40)
-        lbl.setStyleSheet("color:#64748b;font-size:11.5px;")
+        lbl.setStyleSheet("color:#64748b;font-size:11.5px;background:transparent;")
         btn = QPushButton(btn_text)
-        btn.setFixedHeight(23)
-        btn.setStyleSheet(
-            "QPushButton{background:#0d9488;color:#fff;border:none;border-radius:4px;font-size:11px;padding:0 6px;}"
-            "QPushButton:hover{background:#0f766e;}"
-        )
+        btn.setFixedHeight(25)
+        btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         btn.clicked.connect(slot)
         row.addWidget(lbl)
         row.addWidget(btn, 1)
         parent_lay.addLayout(row)
         return btn
+
+    def refresh_prop_styles(self):
+        """未设置属性保持柔和浅灰，已配置时高亮为对应语义色标，一眼看清全片节奏！"""
+        specs = (
+            (self.btn_kf, "#ccfbf1", "#0f766e", "#5eead4"),   # 关键帧：清透青
+            (self.btn_fx, "#ede9fe", "#6d28d9", "#c4b5fd"),   # 特效：雅致紫
+            (self.btn_tr, "#e0f2fe", "#0369a1", "#7dd3fc"),   # 转场：天蓝
+            (self.btn_sfx, "#fef3c7", "#b45309", "#fcd34d"),  # 音效：暖琥珀
+        )
+        for btn, bg, fg, bd in specs:
+            txt = (btn.text() or "").strip()
+            is_active = bool(txt) and txt not in ("点击选择", "默认运镜", "无")
+            if is_active:
+                btn.setStyleSheet(
+                    f"QPushButton{{background:{bg};color:{fg};border:1px solid {bd};border-radius:6px;"
+                    f"font-size:11px;font-weight:bold;padding:0 6px;}}"
+                    f"QPushButton:hover{{border-color:{fg};}}"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0;border-radius:6px;"
+                    "font-size:11px;padding:0 6px;}"
+                    "QPushButton:hover{background:#e2e8f0;color:#334155;border-color:#cbd5e1;}"
+                )
 
     def _kf_label(self, code):
         for k, v in KEYFRAME_ITEMS:
@@ -415,6 +469,7 @@ class _PanelRowWidget(QFrame):
         self.panel.pop("jianying_motion", None)
         self.panel["keyframe"] = code
         self._refresh_framing_label()
+        self.refresh_prop_styles()
         self.changed.emit("设置关键帧")
 
     def _pick_effect(self):
@@ -449,6 +504,7 @@ class _PanelRowWidget(QFrame):
         if field == "sfx":
             self.panel["sfx_key"] = ""
         btn.setText(label)
+        self.refresh_prop_styles()
         self.changed.emit({"effect": "设置特效", "transition": "设置转场", "sfx": "设置音效"}[field])
 
     def _on_text_changed(self):
@@ -476,20 +532,39 @@ class _PanelRowWidget(QFrame):
                 self.lbl_thumb.setPixmap(scaled)
                 return
         self.lbl_thumb.setPixmap(QPixmap())
-        self.lbl_thumb.setText("点击选中\n按 F3 吸格 / F2 框选\n或 Ctrl+V 粘贴")
+        self.lbl_thumb.setText("待添加画面")
 
     def set_selected(self, is_sel):
         if getattr(self, "_is_sel_state", None) == is_sel:
             return
         self._is_sel_state = is_sel
         if is_sel:
-            self.setStyleSheet("QFrame#panelRow{background:#eff6ff;border-bottom:1px solid #bfdbfe;border-left:4px solid #0ea5e9;}")
+            self.setStyleSheet(
+                "QFrame#panelRow{background:#f0f7ff;border:1px solid #2563eb;border-radius:10px;}"
+            )
         else:
-            self.setStyleSheet("QFrame#panelRow{background:#ffffff;border-bottom:1px solid #e2e8f0;border-left:4px solid transparent;}")
+            self.setStyleSheet(
+                "QFrame#panelRow{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;}"
+            )
 
     def mousePressEvent(self, event):
         super().mousePressEvent(event)
         self.selected.emit(self.panel_id)
+
+
+class _ProjectSelector(QComboBox):
+    """A single project heading and selector, with the full title in its popup."""
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        rect = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                           QStyle.SubControl.SC_ComboBoxEditField, self)
+        option.currentText = self.fontMetrics().elidedText(
+            option.currentText, Qt.TextElideMode.ElideRight, max(0, rect.width() - 8))
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
 
 
 class StoryboardPane(QWidget):
@@ -497,15 +572,18 @@ class StoryboardPane(QWidget):
 
     request_snip_on_left = pyqtSignal()
     toggle_left_pane = pyqtSignal()
+    return_to_lobby = pyqtSignal()
+    project_switch_requested = pyqtSignal(str)
     status_message = pyqtSignal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, autoload=True):
         super().__init__(parent)
         self.cfg = load_settings()
         self.projects_root = os.path.join(self.cfg["data_dir"], "projects")
         os.makedirs(self.projects_root, exist_ok=True)
 
         self.project = None
+        self._managed_workspace = not autoload
         self.selected_panel_id = None
         self._prev_selected_id = None
         self.row_widgets = {}
@@ -526,70 +604,139 @@ class StoryboardPane(QWidget):
         self._word_count_timer.timeout.connect(self._update_word_count)
 
         outer = QHBoxLayout(self)
-        outer.setContentsMargins(2, 4, 4, 4)
-        outer.setSpacing(4)
+        outer.setContentsMargins(0, 0, 6, 0)
+        outer.setSpacing(6)
 
         # 主工作区
         main_col = QVBoxLayout()
-        main_col.setSpacing(6)
+        main_col.setContentsMargins(0, 0, 0, 0)
+        main_col.setSpacing(0)
 
-        # 1. 顶部项目标题栏
-        title_bar = QHBoxLayout()
-        self.lbl_proj_title = QLabel("未命名项目")
-        self.lbl_proj_title.setStyleSheet("font-size:20px;font-weight:bold;color:#0f172a;")
-        self.cmb_projects = QComboBox()
-        self.cmb_projects.setFixedWidth(180)
-        self.cmb_projects.currentIndexChanged.connect(self._on_project_switched)
-        btn_rename = QPushButton("重命名")
-        btn_new = QPushButton("+ 新建项目")
-        btn_imp_jy = QPushButton("📂 导剪映")
-        btn_imp_jy.setToolTip("反向导入本机旧剪映草稿到分镜表继续编辑")
-        btn_imp_pkg = QPushButton("📥 导入交接包")
-        btn_exp_pkg = QPushButton("📤 导出外包交接包")
-        btn_exp_pkg.setStyleSheet(
-            "QPushButton{background:#0ea5e9;color:#fff;font-weight:bold;border:none;border-radius:5px;padding:4px 10px;}"
-            "QPushButton:hover{background:#0284c7;}"
+        # 工程选择与导出操作
+        top_frame = QFrame()
+        top_frame.setFixedHeight(46)
+        top_frame.setStyleSheet("QFrame{background:#ffffff;border-bottom:1px solid #dbe1e8;}")
+        title_bar = QHBoxLayout(top_frame)
+        title_bar.setContentsMargins(12, 0, 12, 0)
+        title_bar.setSpacing(8)
+
+        btn_back_lobby = QPushButton(" 返回大厅")
+        btn_back_lobby.setIcon(make_icon("arrow_left", "#475569", 14, 1.9))
+        btn_back_lobby.setIconSize(QSize(14, 14))
+        btn_back_lobby.setFixedHeight(30)
+        btn_back_lobby.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_back_lobby.setToolTip("自动保存当前项目并返回创作大厅")
+        btn_back_lobby.setStyleSheet(
+            "QPushButton{background:#ffffff;color:#334155;font-weight:bold;border:1px solid #cbd5e1;"
+            "border-radius:7px;padding:0 11px;font-size:12px;}"
+            "QPushButton:hover,QPushButton:focus{background:#eff6ff;border-color:#2563eb;}"
         )
-        btn_rename.clicked.connect(self._rename_project)
-        btn_new.clicked.connect(self._new_project)
-        btn_imp_jy.clicked.connect(self._import_jianying_draft_dialog)
-        btn_imp_pkg.clicked.connect(self._import_handoff_package)
+        btn_back_lobby.clicked.connect(self.return_to_lobby.emit)
+
+        self.cmb_projects = _ProjectSelector()
+        self.cmb_projects.setFixedHeight(30)
+        self.cmb_projects.setMinimumWidth(100)
+        self.cmb_projects.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.cmb_projects.setAccessibleName("当前工程")
+        self.cmb_projects.setStyleSheet(
+            "QComboBox{background:#f8fafc;color:#1e293b;border:1px solid #cbd5e1;border-radius:6px;"
+            "padding:0 6px;font-size:14px;font-weight:bold;}"
+            "QComboBox:hover,QComboBox:focus{border-color:#2563eb;}"
+            "QComboBox QAbstractItemView{background:#ffffff;color:#1e293b;selection-background-color:#dbeafe;selection-color:#1e3a8a;}"
+        )
+        self.cmb_projects.currentIndexChanged.connect(self._on_project_switched)
+
+        menu_style = (
+            "QPushButton{background:#ffffff;color:#334155;border:1px solid #cbd5e1;border-radius:6px;padding:0 10px;font-size:12px;}"
+            "QPushButton:hover,QPushButton:focus{background:#f1f5f9;border-color:#2563eb;}"
+        )
+        btn_project = QPushButton(" 工程")
+        btn_project.setIcon(make_icon("folder", "#475569", 13))
+        btn_project.setFixedHeight(28)
+        btn_project.setStyleSheet(menu_style)
+        project_menu = QMenu(btn_project)
+        project_menu.addAction("新建工程", self._new_project)
+        project_menu.addAction("重命名当前分集", self._rename_project)
+        project_menu.addSeparator()
+        project_menu.addAction("导入剪映草稿", self._import_jianying_draft_dialog)
+        project_menu.addAction("导入交接包", self._import_handoff_package)
+        btn_project.setMenu(project_menu)
+
+        btn_exp_pkg = QPushButton(" 交接包")
+        btn_exp_pkg.setIcon(make_icon("upload", "#1d4ed8", 12, 1.9))
+        btn_exp_pkg.setIconSize(QSize(12, 12))
+        btn_exp_pkg.setFixedHeight(28)
+        btn_exp_pkg.setToolTip("导出外包剪辑图文交接包 (.zip)")
+        btn_exp_pkg.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_exp_pkg.setStyleSheet(
+            "QPushButton{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:6px;padding:0 10px;font-size:12px;font-weight:bold;}"
+            "QPushButton:hover,QPushButton:focus{background:#dbeafe;border-color:#2563eb;}"
+        )
+
+        btn_exp_jy_top = QPushButton(" 导出剪映")
+        btn_exp_jy_top.setIcon(make_icon("film", "#ffffff", 13, 1.9))
+        btn_exp_jy_top.setIconSize(QSize(13, 13))
+        btn_exp_jy_top.setFixedHeight(28)
+        btn_exp_jy_top.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_exp_jy_top.setStyleSheet(
+            "QPushButton{background:#2563eb;"
+            "color:#ffffff;font-weight:bold;border:none;border-radius:6px;padding:0 12px;font-size:12px;}"
+            "QPushButton:hover,QPushButton:focus{background:#1e40af;}"
+        )
+
         btn_exp_pkg.clicked.connect(self._export_handoff_package)
-        title_bar.addWidget(self.lbl_proj_title)
-        title_bar.addStretch()
-        title_bar.addWidget(self.cmb_projects)
-        title_bar.addWidget(btn_rename)
-        title_bar.addWidget(btn_new)
-        title_bar.addWidget(btn_imp_jy)
-        title_bar.addWidget(btn_imp_pkg)
+        btn_exp_jy_top.clicked.connect(self._export_jianying_dialog)
+
+        title_bar.addWidget(btn_back_lobby)
+        title_bar.addSpacing(2)
+        title_bar.addWidget(self.cmb_projects, 1)
+        title_bar.addWidget(btn_project)
         title_bar.addWidget(btn_exp_pkg)
-        main_col.addLayout(title_bar)
+        title_bar.addWidget(btn_exp_jy_top)
+        main_col.addWidget(top_frame)
 
-        # 2. 顶部操作工具栏（复刻截图按钮分组）
-        act_bar = QHBoxLayout()
-        act_bar.setSpacing(6)
+        # 2. 去彩虹化·克制商业级双行操作栏（纯净浅底 + 彩色矢量线稿图标 + 仅高亮核心智能导演按钮）
+        tool_wrap = QFrame()
+        tool_wrap.setStyleSheet("QFrame{background:#ffffff;border-bottom:1px solid #e2e8f0;}")
+        tw_lay = QVBoxLayout(tool_wrap)
+        tw_lay.setContentsMargins(12, 8, 12, 8)
+        tw_lay.setSpacing(6)
 
-        btn_dl_img = self._color_btn("下载图片", "#2563eb")
-        btn_dl_txt = self._color_btn("下载文案", "#0d9488")
-        btn_clean_all = self._color_btn("🧹 去白边清气泡", "#0891b2")
-        btn_upscale_all = self._color_btn("✨ 一键超分", "#10b981")
-        btn_smart_kf = self._color_btn("⚡ 智能拉帧配效", "#ea580c")
-        btn_imp_audio = self._color_btn("导入音频", "#f59e0b")
-        btn_trim_audio = self._color_btn("✂ 音频剪气口", "#d97706")
-        btn_imp_srt = self._color_btn("解析字幕", "#0284c7")
-        btn_tts = self._color_btn("AI配音", "#7c3aed")
+        act_row1 = QHBoxLayout()
+        act_row1.setSpacing(6)
+        act_row2 = QHBoxLayout()
+        act_row2.setSpacing(6)
+
+        btn_dl_img = self._tool_btn("下载图片", "image", "#2563eb")
+        btn_dl_txt = self._tool_btn("下载文案", "file_text", "#0d9488")
+        btn_clean_all = self._tool_btn("去白边清气泡", "broom", "#0891b2")
+        btn_upscale_all = self._tool_btn("一键超分", "sparkles", "#059669")
+        btn_smart_kf = self._tool_btn("智能拉帧配效", "zap", "#ea580c", accent=True)
+        btn_desens = self._tool_btn("去血腥过审", "shield", "#dc2626")
+
+        btn_imp_audio = self._tool_btn("导入音频", "music", "#d97706")
+        btn_trim_audio = self._tool_btn("音频剪气口", "scissors", "#ea580c")
+        btn_imp_srt = self._tool_btn("解析字幕", "subtitles", "#0284c7")
+        btn_tts = self._tool_btn("AI配音", "mic", "#7c3aed")
 
         btn_dl_img.clicked.connect(self._download_images_zip)
         btn_dl_txt.clicked.connect(self._download_script_txt)
         btn_clean_all.clicked.connect(self._batch_auto_clean)
         btn_upscale_all.clicked.connect(self._batch_upscale)
         btn_smart_kf.clicked.connect(self._smart_direct_dialog)
+        btn_desens.clicked.connect(self._batch_desensitize)
         btn_imp_audio.clicked.connect(self._import_master_audio)
         btn_trim_audio.clicked.connect(self._trim_master_audio_dialog)
         btn_imp_srt.clicked.connect(self._import_srt_subtitles)
         btn_tts.clicked.connect(self._batch_generate_tts)
 
+        cmb_style = (
+            "QComboBox{background:#ffffff;color:#334155;border:1px solid #cbd5e1;border-radius:6px;padding:0 6px;font-size:12px;}"
+            "QComboBox:hover{border-color:#0ea5e9;background:#ffffff;}"
+        )
         self.cmb_batch_kf = QComboBox()
+        self.cmb_batch_kf.setFixedHeight(28)
+        self.cmb_batch_kf.setStyleSheet(cmb_style)
         self.cmb_batch_kf.addItem("批量关键帧", "")
         for code, lbl in KEYFRAME_ITEMS:
             if code != "default":
@@ -597,57 +744,73 @@ class StoryboardPane(QWidget):
         self.cmb_batch_kf.currentIndexChanged.connect(self._apply_batch_kf)
 
         self.cmb_batch_tr = QComboBox()
+        self.cmb_batch_tr.setFixedHeight(28)
+        self.cmb_batch_tr.setStyleSheet(cmb_style)
         self.cmb_batch_tr.addItem("批量转场", "")
         local_transitions = [label for group in _local_visual_groups("transition").values() for label in group]
         for lbl in [*TRANSITION_ITEMS[1:-1], *local_transitions, "无"]:
             self.cmb_batch_tr.addItem(lbl, lbl)
         self.cmb_batch_tr.currentIndexChanged.connect(self._apply_batch_tr)
+        for combo in (self.cmb_batch_kf, self.cmb_batch_tr):
+            combo.ensurePolished()
+            combo.setFixedWidth(combo.fontMetrics().horizontalAdvance(combo.itemText(0)) + 46)
+            combo.setAccessibleName(combo.itemText(0))
 
-        act_bar.addWidget(btn_dl_img)
-        act_bar.addWidget(btn_dl_txt)
-        act_bar.addWidget(btn_clean_all)
-        act_bar.addWidget(btn_upscale_all)
-        act_bar.addWidget(btn_smart_kf)
-        act_bar.addStretch()
-        act_bar.addWidget(btn_imp_audio)
-        act_bar.addWidget(btn_trim_audio)
-        act_bar.addWidget(btn_imp_srt)
-        act_bar.addWidget(btn_tts)
-        act_bar.addWidget(self.cmb_batch_kf)
-        act_bar.addWidget(self.cmb_batch_tr)
-        main_col.addLayout(act_bar)
+        act_row1.addWidget(btn_dl_img)
+        act_row1.addWidget(btn_dl_txt)
+        act_row1.addWidget(self._vsep())
+        act_row1.addWidget(btn_clean_all)
+        act_row1.addWidget(btn_upscale_all)
+        act_row1.addWidget(btn_desens)
+        act_row1.addWidget(self._vsep())
+        act_row1.addWidget(btn_smart_kf)
+        act_row1.addStretch()
+
+        act_row2.addWidget(btn_imp_audio)
+        act_row2.addWidget(btn_trim_audio)
+        act_row2.addWidget(btn_imp_srt)
+        act_row2.addWidget(btn_tts)
+        act_row2.addWidget(self._vsep())
+        act_row2.addWidget(self.cmb_batch_kf)
+        act_row2.addWidget(self.cmb_batch_tr)
+        act_row2.addStretch()
+
+        tw_lay.addLayout(act_row1)
+        tw_lay.addLayout(act_row2)
+        main_col.addWidget(tool_wrap)
 
         # 实时批量任务进度条（超分/配音时自动显示）
         self.prog_wrap = QFrame()
-        self.prog_wrap.setStyleSheet("QFrame{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:5px;}")
+        self.prog_wrap.setStyleSheet("QFrame{background:#ecfdf5;border-bottom:1px solid #a7f3d0;}")
         p_lay = QHBoxLayout(self.prog_wrap)
-        p_lay.setContentsMargins(10, 4, 10, 4)
-        self.lbl_prog = QLabel("无损放大任务准备中...")
+        p_lay.setContentsMargins(12, 5, 12, 5)
+        self.lbl_prog = QLabel("任务准备中...")
         self.lbl_prog.setStyleSheet("color:#065f46;font-size:12px;font-weight:bold;border:none;")
         self.prog_bar = QProgressBar()
-        self.prog_bar.setFixedHeight(14)
+        self.prog_bar.setFixedHeight(12)
         self.prog_bar.setStyleSheet(
-            "QProgressBar{border:none;background:#d1fae5;border-radius:7px;text-align:center;font-size:10px;}"
-            "QProgressBar::chunk{background:#10b981;border-radius:7px;}"
+            "QProgressBar{border:none;background:#d1fae5;border-radius:6px;text-align:center;font-size:9.5px;}"
+            "QProgressBar::chunk{background:#10b981;border-radius:6px;}"
         )
         p_lay.addWidget(self.lbl_prog)
         p_lay.addWidget(self.prog_bar, 1)
         self.prog_wrap.hide()
         main_col.addWidget(self.prog_wrap)
 
-        # 3. 表头
+        # 3. 精致柔和表头
         header = QFrame()
-        header.setStyleSheet("QFrame{background:#f8fafc;border:1px solid #cbd5e1;border-bottom:none;}")
+        header.setStyleSheet("QFrame{background:#f1f5f9;border-bottom:1px solid #e2e8f0;}")
         h_lay = QHBoxLayout(header)
-        h_lay.setContentsMargins(10, 6, 10, 6)
-        h_lay.setSpacing(8)
-        for text, w in (("ID", 30), ("图片", 156), ("关键帧 / 属性", 134)):
+        h_lay.setContentsMargins(20, 6, 20, 6)
+        h_lay.setSpacing(10)
+        for text, w in (("序号", 34), ("分镜画面", 166), ("运镜 / 特效 / 音效", 148)):
             lb = QLabel(text)
             lb.setFixedWidth(w)
-            lb.setStyleSheet("font-weight:bold;color:#475569;font-size:12px;border:none;")
+            lb.setStyleSheet("font-weight:bold;color:#64748b;font-size:11.5px;border:none;background:transparent;")
             h_lay.addWidget(lb)
-        lb_txt = QLabel("文案（支持直接 Ctrl+V 粘贴截图到当前行）")
-        lb_txt.setStyleSheet("font-weight:bold;color:#475569;font-size:12px;border:none;")
+        lb_txt = QLabel("解说文案")
+        lb_txt.setToolTip("可用 Ctrl+V 粘贴截图到当前选中行")
+        lb_txt.setStyleSheet("font-weight:bold;color:#64748b;font-size:11.5px;border:none;background:transparent;")
         h_lay.addWidget(lb_txt, 1)
         self.undo_action = QAction("撤销", self)
         self.redo_action = QAction("重做", self)
@@ -664,71 +827,110 @@ class StoryboardPane(QWidget):
             h_lay.addWidget(button)
         main_col.addWidget(header)
 
-        # 4. 滚动分镜表主体
+        # 4. 卡片流式滚动分镜表主体（浅灰画布衬托白卡片层次感）
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet("QScrollArea{background:#ffffff;border:1px solid #cbd5e1;}")
+        self.scroll.setStyleSheet("QScrollArea{background:#f1f5f9;border:none;}")
         self.list_container = QWidget()
+        self.list_container.setObjectName("storyboardList")
+        self.list_container.setStyleSheet("QWidget#storyboardList{background:#f1f5f9;}")
         self.list_lay = QVBoxLayout(self.list_container)
-        self.list_lay.setContentsMargins(0, 0, 0, 0)
-        self.list_lay.setSpacing(0)
+        self.list_lay.setContentsMargins(10, 8, 10, 14)
+        self.list_lay.setSpacing(8)
         self.list_lay.addStretch()
         self.scroll.setWidget(self.list_container)
         main_col.addWidget(self.scroll, 1)
 
-        # 5. 底部字数与状态栏
-        foot = QHBoxLayout()
-        self.lbl_audio_info = QLabel("未导入整段音频（可使用 AI 配音或直接导出）")
-        self.lbl_audio_info.setStyleSheet("color:#64748b;font-size:11.5px;")
+        # 5. 底部音频与字数状态条
+        foot_frame = QFrame()
+        foot_frame.setFixedHeight(32)
+        foot_frame.setStyleSheet("QFrame{background:#ffffff;border-top:1px solid #e2e8f0;}")
+        foot = QHBoxLayout(foot_frame)
+        foot.setContentsMargins(14, 0, 14, 0)
+        self.lbl_audio_info = QLabel("未导入主音频")
+        self.lbl_audio_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_audio_info.setStyleSheet("color:#64748b;font-size:11.5px;border:none;background:transparent;")
         self.lbl_word_count = QLabel("当前总字数 0")
-        self.lbl_word_count.setStyleSheet("color:#dc2626;font-weight:bold;font-size:12.5px;")
-        foot.addWidget(self.lbl_audio_info)
-        foot.addStretch()
+        self.lbl_word_count.setStyleSheet(
+            "background:transparent;color:#475569;border:none;font-size:12px;"
+        )
+        foot.addWidget(self.lbl_audio_info, 1)
         foot.addWidget(self.lbl_word_count)
-        main_col.addLayout(foot)
+        main_col.addWidget(foot_frame)
 
         outer.addLayout(main_col, 1)
 
-        # 最右侧窄条悬浮快捷工具栏（对标截图右边缘小工具条）
-        side = QVBoxLayout()
+        # 右侧快捷工具
+        dock_wrap = QVBoxLayout()
+        dock_wrap.setContentsMargins(0, 0, 0, 0)
+        dock_wrap.addStretch()
+        dock = QFrame()
+        dock.setStyleSheet("QFrame{background:#f8fafc;border:1px solid #dbe1e8;border-radius:10px;}")
+        side = QVBoxLayout(dock)
+        side.setContentsMargins(5, 8, 5, 8)
         side.setSpacing(6)
-        side.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         side_btns = [
-            ("←", "折叠/展开左侧漫画浏览器", self.toggle_left_pane.emit),
-            ("✂", "框选截图 (F2)", self.request_snip_on_left.emit),
-            ("+", "底部新增一行分镜", lambda: self._insert_blank_row(None)),
-            ("✨", "批量 Real-ESRGAN 超分", self._batch_upscale),
-            ("🎙", "批量 AI 配音（支持 Edge-TTS / 本地离线 Piper）", self._batch_generate_tts),
-            ("🎬", "导出 MP4 成片 / SRT 字幕 / 制作封面", self._open_export_extra_menu),
-            ("剪", "一键导出剪映 PC 草稿", self._export_jianying_dialog),
+            ("sidebar", "#475569", "折叠/展开左侧漫画浏览器", self.toggle_left_pane.emit, False),
+            ("scissors", "#0369a1", "框选截图 (F2)", self.request_snip_on_left.emit, False),
+            ("plus", "#047857", "底部新增一行分镜", lambda: self._insert_blank_row(None), False),
+            ("shield", "#b91c1c", "一键去血腥过审（抖音防违规）", self._batch_desensitize, False),
+            ("sparkles", "#92400e", "批量 Real-ESRGAN 超分", self._batch_upscale, False),
+            ("mic", "#6d28d9", "批量 AI 配音（Edge-TTS / 本地 Piper）", self._batch_generate_tts, False),
+            ("upload", "#0369a1", "导出 MP4 成片 / SRT 字幕 / 制作封面", self._open_export_extra_menu, False),
+            ("film", "#ffffff", "一键导出剪映 PC 草稿", self._export_jianying_dialog, True),
         ]
-        for txt, tip, cb in side_btns:
-            b = QPushButton(txt)
-            b.setFixedSize(32, 34)
+        for ico_nm, ico_col, tip, cb, is_primary in side_btns:
+            b = QPushButton()
+            b.setIcon(make_icon(ico_nm, ico_col, 16, 1.85))
+            b.setIconSize(QSize(16, 16))
+            b.setFixedSize(34, 34)
             b.setToolTip(tip)
-            if txt == "剪":
+            b.setAccessibleName(tip)
+            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            if is_primary:
                 b.setStyleSheet(
-                    "QPushButton{background:#0f172a;color:#fff;font-weight:bold;border-radius:6px;font-size:13px;}"
-                    "QPushButton:hover{background:#0ea5e9;}"
+                    "QPushButton{background:#2563eb;"
+                    "border:none;border-radius:7px;padding:0px;margin:0px;}"
+                    "QPushButton:hover{background:#0284c7;}"
                 )
             else:
                 b.setStyleSheet(
-                    "QPushButton{background:#f8fafc;color:#334155;border:1px solid #cbd5e1;border-radius:6px;font-weight:bold;}"
-                    "QPushButton:hover{background:#e2e8f0;}"
+                    "QPushButton{background:transparent;border:1px solid transparent;border-radius:7px;padding:0px;margin:0px;}"
+                    "QPushButton:hover,QPushButton:focus{background:#eaf1f8;border-color:#94a3b8;}"
                 )
             b.clicked.connect(cb)
             side.addWidget(b)
-        outer.addLayout(side)
+        dock_wrap.addWidget(dock)
+        dock_wrap.addStretch()
+        outer.addLayout(dock_wrap)
 
-        self._load_all_projects()
+        if autoload:
+            self._load_all_projects()
 
-    def _color_btn(self, text, bg):
-        b = QPushButton(text)
-        b.setFixedHeight(27)
-        b.setStyleSheet(
-            f"QPushButton{{background:{bg};color:#fff;border:none;border-radius:4px;padding:0 10px;font-weight:bold;font-size:12px;}}"
-            "QPushButton:hover{opacity:0.9;}"
-        )
+    def _vsep(self):
+        sep = QFrame()
+        sep.setFixedSize(1, 18)
+        sep.setStyleSheet("background:#e2e8f0;border:none;")
+        return sep
+
+    def _tool_btn(self, text, icon_name, icon_color, accent=False):
+        b = QPushButton(" " + text)
+        b.setIcon(make_icon(icon_name, icon_color, 14, 1.85))
+        b.setIconSize(QSize(14, 14))
+        b.setFixedHeight(28)
+        b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        if accent:
+            b.setStyleSheet(
+                "QPushButton{background:#fff7ed;color:#c2410c;border:1px solid #fdba74;border-radius:6px;"
+                "padding:0 11px;font-weight:bold;font-size:12px;}"
+                "QPushButton:hover{background:#ffedd5;border-color:#f97316;}"
+            )
+        else:
+            b.setStyleSheet(
+                "QPushButton{background:#f8fafc;color:#334155;border:1px solid #e2e8f0;border-radius:6px;"
+                "padding:0 7px;font-size:12px;font-weight:500;}"
+                "QPushButton:hover{background:#ffffff;color:#0f172a;border-color:#94a3b8;}"
+            )
         return b
 
     # ---------- Project Persistence ----------
@@ -745,11 +947,27 @@ class StoryboardPane(QWidget):
             action.setToolTip(f"{label}{name}（{shortcut}）")
 
     def _write_state(self, project, steps, cursor):
+        document = self._project_document(project, steps, cursor)
+        write_json_atomic(Path(self._proj_dir(project["id"])) / "project.json", document)
+        project["updated_at"] = document["updated_at"]
+
+    @staticmethod
+    def _project_document(project, steps, cursor):
         document = {**project, "updated_at": int(time.time())}
         if steps:
             document[HISTORY_KEY] = ProjectHistory.payload(steps, cursor)
-        write_json_atomic(Path(self._proj_dir(project["id"])) / "project.json", document)
-        project["updated_at"] = document["updated_at"]
+        return document
+
+    def pending_exit_document(self):
+        """Called while workspace input is suspended. Keep dirty state until both files are saved."""
+        self._save_timer.stop()
+        if self._project_dirty:
+            step = self._history.change(self.project, self.selected_panel_id, "修改工程")
+            return self._project_document(self.project, *self._history.appended(step))
+
+    def resume_editing(self):
+        if self._project_dirty:
+            self._save_timer.start()
 
     def _save_project(self, label="修改工程"):
         if not self.project:
@@ -843,19 +1061,16 @@ class StoryboardPane(QWidget):
     def has_running_task(self):
         return self._worker is not None
 
-    def _load_all_projects(self):
-        if not self.flush_pending_save():
-            return
-        projects = []
-        for name in os.listdir(self.projects_root):
-            jp = os.path.join(self.projects_root, name, "project.json")
-            if os.path.isfile(jp):
-                try:
-                    with open(jp, "r", encoding="utf-8") as f:
-                        projects.append(json.load(f))
-                except (OSError, ValueError):
-                    LOGGER.exception("Could not read project; directory=%s", name)
-        projects.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
+    def open_project_by_id(self, pid):
+        return self._load_all_projects(target_pid=pid)
+
+    def _load_all_projects(self, target_pid=None):
+        if self.has_running_task() or not self.flush_pending_save():
+            return False
+        projects = list_projects(self.projects_root)
+        if target_pid and not any(p["id"] == target_pid for p in projects):
+            self.status_message.emit("工程已移走或无法读取，请刷新大厅")
+            return False
         if not projects:
             projects.append(self._create_project_record("我的漫剧项目"))
 
@@ -863,42 +1078,17 @@ class StoryboardPane(QWidget):
         self.cmb_projects.clear()
         for p in projects:
             self.cmb_projects.addItem(p["name"], p["id"])
+        chosen_pid = target_pid or projects[0]["id"]
+        idx = self.cmb_projects.findData(chosen_pid)
+        if idx >= 0:
+            self.cmb_projects.setCurrentIndex(idx)
         self.cmb_projects.blockSignals(False)
-        self._open_project(projects[0]["id"])
+        return self._open_project(chosen_pid)
 
     def _create_project_record(self, name):
-        pid = "proj_" + uuid.uuid4().hex[:8]
-        pdir = self._proj_dir(pid)
-        for sub in ("images", "audio", "backups"):
-            os.makedirs(os.path.join(pdir, sub), exist_ok=True)
-        proj = {
-            "id": pid,
-            "name": name,
-            "created_at": int(time.time()),
-            "updated_at": int(time.time()),
-            "panels": [self._make_blank_panel() for _ in range(3)],
-        }
-        write_json_atomic(os.path.join(pdir, "project.json"), proj)
-        return proj
+        return create_project(self.projects_root, name, name)
 
-    def _make_blank_panel(self, text="", duration=3.5):
-        return {
-            "id": "p_" + uuid.uuid4().hex[:8],
-            "image_path": None,
-            "image_rel": None,
-            "backup_rel": None,
-            "width": 0,
-            "height": 0,
-            "text": text,
-            "keyframe": "default",
-            "effect": "点击选择",
-            "transition": "点击选择",
-            "sfx": "点击选择",
-            "audio_path": None,
-            "audio_rel": None,
-            "duration": duration,
-            "ver": int(time.time() * 1000),
-        }
+    _make_blank_panel = staticmethod(make_blank_panel)
 
     def _open_project(self, pid):
         if self.has_running_task() or not self.flush_pending_save():
@@ -907,11 +1097,17 @@ class StoryboardPane(QWidget):
         jp = os.path.join(pdir, "project.json")
         if not os.path.isfile(jp):
             return False
-        with open(jp, "r", encoding="utf-8") as f:
-            self.project = json.load(f)
+        try:
+            with open(jp, "r", encoding="utf-8-sig") as f:
+                document = json.load(f)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "打开工程失败", str(exc))
+            return False
+        self.project = document
         saved_history = self.project.pop(HISTORY_KEY, None)
         if not self.project.get("panels"):
             self.project["panels"] = [self._make_blank_panel()]
+            self._project_dirty = True
         # 便携跨设备路径自适应：若项目随软件迁移到其他盘符/电脑，自动按相对路径重定位图片与音频
         rebased = False
         for p in self.project["panels"]:
@@ -941,7 +1137,7 @@ class StoryboardPane(QWidget):
             except OSError:
                 LOGGER.exception("Could not persist relocated media; project=%s", pid)
         self._refresh_project_header(pdir)
-        self._rebuild_rows()
+        self._rebuild_rows(preserve_scroll=False)
         LOGGER.info("Project opened; project=%s rows=%d", pid, len(self.project["panels"]))
         return True
 
@@ -950,7 +1146,7 @@ class StoryboardPane(QWidget):
         audio_path = os.path.join(pdir, audio_rel) if audio_rel else None
         self.master_audio_path = audio_path if audio_path and os.path.isfile(audio_path) else None
         self._refresh_master_audio_label()
-        self.lbl_proj_title.setText(self.project["name"])
+        self.cmb_projects.setToolTip(self.project["name"])
         idx = self.cmb_projects.findData(self.project["id"])
         if idx >= 0:
             self.cmb_projects.setItemText(idx, self.project["name"])
@@ -958,20 +1154,24 @@ class StoryboardPane(QWidget):
     def _on_project_switched(self, idx):
         pid = self.cmb_projects.itemData(idx)
         if pid and (not self.project or self.project["id"] != pid):
-            if not self._open_project(pid) and self.project:
+            if self.project:
                 self.cmb_projects.blockSignals(True)
                 self.cmb_projects.setCurrentIndex(self.cmb_projects.findData(self.project["id"]))
                 self.cmb_projects.blockSignals(False)
+            self._request_project(pid)
+
+    def _request_project(self, pid):
+        if self._managed_workspace:
+            self.project_switch_requested.emit(pid)
+        else:
+            self.open_project_by_id(pid)
 
     def _new_project(self):
         name, ok = QInputDialog.getText(self, "新建漫剧项目", "请输入项目名称（如：长生俱乐部104）：")
         if not ok or not name.strip():
             return
         proj = self._create_project_record(name.strip())
-        self._load_all_projects()
-        idx = self.cmb_projects.findData(proj["id"])
-        if idx >= 0:
-            self.cmb_projects.setCurrentIndex(idx)
+        self._request_project(proj["id"])
 
     def _rename_project(self):
         if not self.project:
@@ -987,7 +1187,7 @@ class StoryboardPane(QWidget):
             self.project["name"] = old_name
             QMessageBox.critical(self, "重命名失败", str(exc))
             return
-        self.lbl_proj_title.setText(self.project["name"])
+        self.cmb_projects.setToolTip(self.project["name"])
         idx = self.cmb_projects.currentIndex()
         if idx >= 0:
             self.cmb_projects.setItemText(idx, self.project["name"])
@@ -1014,15 +1214,18 @@ class StoryboardPane(QWidget):
         rw.changed.connect(self._on_any_changed)
         return rw
 
-    def _rebuild_rows(self):
+    def _rebuild_rows(self, preserve_scroll=True):
         vbar = self.scroll.verticalScrollBar()
         saved_scroll = vbar.value()
         self.list_container.setUpdatesEnabled(False)
         try:
             while self.list_lay.count() > 1:
                 item = self.list_lay.takeAt(0)
-                if item.widget():
-                    item.widget().deleteLater()
+                w = item.widget()
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
             self.row_widgets.clear()
             self._prev_selected_id = None
 
@@ -1037,7 +1240,64 @@ class StoryboardPane(QWidget):
             self._update_word_count()
         finally:
             self.list_container.setUpdatesEnabled(True)
-        QTimer.singleShot(0, lambda: vbar.setValue(saved_scroll))
+        if preserve_scroll:
+            def restore_scroll():
+                if not sip.isdeleted(vbar):
+                    vbar.setValue(saved_scroll)
+            QTimer.singleShot(0, restore_scroll)
+
+    def workspace_position(self):
+        order = [panel["id"] for panel in self.project["panels"]]
+        if not order:
+            return {}
+        scroll = self.scroll.verticalScrollBar().value()
+        top = next((pid for pid in order if self.row_widgets[pid].geometry().bottom() >= scroll), order[-1])
+        position = {"selected": self.selected_panel_id, "order": order, "top": top,
+                    "offset": scroll - self.row_widgets[top].y()}
+        row = self.row_widgets.get(self.selected_panel_id)
+        if row:
+            cursor = row.txt_script.textCursor()
+            position.update(cursor=cursor.position(), anchor=cursor.anchor())
+        return position
+
+    def restore_workspace_position(self, state):
+        if not isinstance(state, dict) or not self.row_widgets:
+            return
+        self.list_lay.activate()
+        order = state.get("order")
+        if not isinstance(order, list):
+            order = []
+
+        def nearest(key):
+            wanted = state.get(key)
+            if isinstance(wanted, str) and wanted in self.row_widgets:
+                return wanted
+            if wanted in order:
+                center = order.index(wanted)
+                for distance in range(1, len(order)):
+                    for index in (center + distance, center - distance):
+                        if 0 <= index < len(order):
+                            pid = order[index]
+                            if isinstance(pid, str) and pid in self.row_widgets:
+                                return pid
+            return self.project["panels"][0]["id"]
+
+        selected = nearest("selected")
+        self._select_row(selected)
+        if selected == state.get("selected") and isinstance(state.get("cursor"), int):
+            editor = self.row_widgets[selected].txt_script
+            cursor = editor.textCursor()
+            last = editor.document().characterCount() - 1
+            anchor = state.get("anchor", state["cursor"])
+            if isinstance(anchor, int):
+                cursor.setPosition(max(0, min(anchor, last)))
+                cursor.setPosition(max(0, min(state["cursor"], last)), QTextCursor.MoveMode.KeepAnchor)
+                editor.setTextCursor(cursor)
+        offset = state.get("offset", 0)
+        if isinstance(offset, int):
+            bar = self.scroll.verticalScrollBar()
+            value = self.row_widgets[nearest("top")].y() + offset
+            bar.setValue(max(0, min(value, bar.maximum())))
 
     def _select_row(self, pid):
         if self.selected_panel_id == pid:
@@ -1060,7 +1320,7 @@ class StoryboardPane(QWidget):
         for i in range(max(0, start_idx), len(panels)):
             rw = self.row_widgets.get(panels[i]["id"])
             if rw is not None:
-                rw.lbl_idx.setText(str(i))
+                rw.lbl_idx.setText(f"{i + 1:02d}")
 
     def _on_any_changed(self, label):
         self._schedule_save(label)
@@ -1154,9 +1414,9 @@ class StoryboardPane(QWidget):
                 self.list_lay.insertWidget(lo, rw_lo)
                 self.list_lay.insertWidget(hi, rw_hi)
             if rw_a is not None:
-                rw_a.lbl_idx.setText(str(idx))
+                rw_a.lbl_idx.setText(f"{idx + 1:02d}")
             if rw_b is not None:
-                rw_b.lbl_idx.setText(str(nxt))
+                rw_b.lbl_idx.setText(f"{nxt + 1:02d}")
         finally:
             self.list_container.setUpdatesEnabled(True)
         self._schedule_save("移动分镜")
@@ -1310,7 +1570,7 @@ class StoryboardPane(QWidget):
         project_id = self.project["id"]
 
         def scroll_if_open():
-            if self.project and self.project["id"] == project_id:
+            if not sip.isdeleted(self) and self.project and self.project["id"] == project_id:
                 row = self.row_widgets.get(panel_id)
                 if row is not None:
                     self.scroll.ensureWidgetVisible(row, 0, 40)
@@ -1393,7 +1653,8 @@ class StoryboardPane(QWidget):
             total = len(targets)
             prog(label)
             prog_num(0, total)
-            ocr = None if model else LocalComicOCR()
+            is_filter = operation == "image-desensitize"
+            ocr = None if model or is_filter else LocalComicOCR()
             bubbles = trimmed = 0
             folder.mkdir(parents=True, exist_ok=True)
             try:
@@ -1403,6 +1664,11 @@ class StoryboardPane(QWidget):
                     versions[panel["id"]] = (path, True if model else panel.get("upscaled", False))
                     if model:
                         run_upscale(panel["image_path"], str(path), model_name=model, scale=scale)
+                    elif is_filter:
+                        result = desensitize_image_file(panel["image_path"], str(path))
+                        if not result["modified"]:
+                            path.unlink(missing_ok=True)
+                            versions.pop(panel["id"])
                     else:
                         result = clean_comic_panel_file(panel["image_path"], output_path=str(path), ocr=ocr)
                         bubbles += result["bubbles_cleared"]
@@ -1415,8 +1681,8 @@ class StoryboardPane(QWidget):
                 for path, _ in versions.values():
                     path.unlink(missing_ok=True)
                 raise
-            if model:
-                return f"{label}完成，共 {total} 张"
+            if model or is_filter:
+                return f"{label}完成，修改 {len(versions)} 张"
             return f"清理完成，清空 {bubbles} 处气泡，{trimmed} 张裁去白边"
 
         def apply():
@@ -1477,6 +1743,13 @@ class StoryboardPane(QWidget):
             QMessageBox.information(self, "提示", "当前所有图片都已超分过了！如需重新放大，请取消勾选「跳过已超分」。")
             return
         self._run_image_edits(targets, "批量超分", "batch-upscale", model_name, scale)
+
+    def _batch_desensitize(self):
+        targets = [p for p in self.project["panels"] if os.path.isfile(p.get("image_path") or "")]
+        if not targets:
+            QMessageBox.information(self, "提示", "当前工程还没有可处理的分镜图")
+            return
+        self._run_image_edits(targets, "批量处理血色", "image-desensitize")
 
     def _batch_auto_clean(self):
         all_imgs = [p for p in self.project["panels"] if p.get("image_path") and os.path.isfile(p["image_path"])]
@@ -1542,10 +1815,11 @@ class StoryboardPane(QWidget):
             p.pop("jianying_motion", None)
             rw = self.row_widgets.get(p["id"])
             if rw is not None:
-                rw.btn_kf.setText(rw._kf_label(code))
+                rw._refresh_framing_label()
+                rw.refresh_prop_styles()
         self._schedule_save("批量设置关键帧")
         self.cmb_batch_kf.setCurrentIndex(0)
-        self.status_message.emit("✅ 已批量设置全表关键帧")
+        self.status_message.emit("已批量设置全表关键帧")
 
     def _apply_batch_tr(self, idx):
         val = self.cmb_batch_tr.itemData(idx)
@@ -1556,9 +1830,10 @@ class StoryboardPane(QWidget):
             rw = self.row_widgets.get(p["id"])
             if rw is not None:
                 rw.btn_tr.setText(val)
+                rw.refresh_prop_styles()
         self._schedule_save("批量设置转场")
         self.cmb_batch_tr.setCurrentIndex(0)
-        self.status_message.emit("✅ 已批量设置全表转场")
+        self.status_message.emit("已批量设置全表转场")
 
     def _import_master_audio(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择配音/音频文件", "", "音频文件 (*.wav *.mp3 *.m4a *.aac)")
@@ -1592,9 +1867,11 @@ class StoryboardPane(QWidget):
     def _refresh_master_audio_label(self):
         if self.master_audio_path:
             name = self.project.get("master_audio_name") or os.path.basename(self.master_audio_path)
-            self.lbl_audio_info.setText(f"🎵 已导入主音频：{name}")
+            self.lbl_audio_info.setText(f"主音频：{name}")
+            self.lbl_audio_info.setToolTip(name)
         else:
-            self.lbl_audio_info.setText("未导入整段音频（可使用 AI 配音或直接导出）")
+            self.lbl_audio_info.setText("未导入主音频")
+            self.lbl_audio_info.setToolTip("")
 
     def _trim_master_audio_dialog(self):
         src = self.master_audio_path
@@ -1915,10 +2192,7 @@ class StoryboardPane(QWidget):
             return
         try:
             proj = import_handoff_zip(path, self.projects_root)
-            self._load_all_projects()
-            idx = self.cmb_projects.findData(proj["id"])
-            if idx >= 0:
-                self.cmb_projects.setCurrentIndex(idx)
+            self._request_project(proj["id"])
             self.status_message.emit(f"📥 已成功导入项目：{proj['name']}（共 {len(proj['panels'])} 个分镜）")
         except Exception as e:
             LOGGER.exception("Handoff import failed")
@@ -2202,10 +2476,6 @@ class StoryboardPane(QWidget):
                     proj["jianying_recovered_pack_rel"] = recovered_pack
                 write_json_atomic(stage / "project.json", proj)
                 stage.rename(pdir)
-            self._load_all_projects()
-            idx = self.cmb_projects.findData(pid)
-            if idx >= 0:
-                self.cmb_projects.setCurrentIndex(idx)
             recovery_message = (
                 f"\n多轨时间线已保存在恢复包，可导回剪映：\n{pdir / recovered_pack}"
                 if recovered_pack else ""
@@ -2220,6 +2490,7 @@ class StoryboardPane(QWidget):
                 f"可定位的图片与音频已复制到项目目录。{recovery_message}",
             )
             self.status_message.emit(f"📂 已导入剪映草稿：{res['name']} ({res['imported_count']} 镜)")
+            self._request_project(pid)
         except Exception as e:
             LOGGER.exception("Jianying draft import failed")
             QMessageBox.critical(self, "导入剪映草稿失败",

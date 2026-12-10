@@ -22,12 +22,33 @@ NumPy、OpenCV、Edge-TTS 和 PyCryptodome 后，可用 `python desktop/main_app
 - 普通启动写入便携目录的 `data/logs/comicstudio.log`。右下角的「日志」按钮打开目录。
 - 剪映草稿导入在普通日志记录解密结果、备份配置补齐、缺失素材和导入结果。
 - `--debug` 记录详细进度，便携包根目录的「诊断模式启动.bat」会传入该参数。
-- 当前便携包可以使用 Python 3.12 与保留的 V10 原始 EXE 重新生成程序入口。
-  从上一级便携目录执行以下命令，生成的 EXE 复用同目录下的 `_internal`。
-  关闭正在运行的漫创工坊后再替换生产 EXE，避免运行中的进程按旧位置加载新文件中的组件。
+- 本地验证可使用 Python 3.12 与保留的 V10 原始 EXE 构建单独的测试程序。从上一级便携目录执行以下命令，测试 EXE 会复用同目录下的 `_internal`。正式版使用下一节的双程序构建流程，保留支持安装恢复的「漫创工坊.exe」入口。
 
 ```powershell
 python .\源码备份_comic-studio\rebuild_portable.py .\漫创工坊.exe.v10-original.bak .\漫创工坊-待验证.exe
 ```
 
 测试 EXE 可传入 `--diagnostics-check` 进行无界面启动自检。自检结果写入普通日志。
+
+## 构建带自动更新的便携版
+
+在仓库根目录使用与现有运行时匹配的 Windows x64 Python 3.12、项目依赖及系统 .NET Framework 4 编译器。原始 EXE、`_internal/`、FFmpeg 和官方素材来自构建机的便携目录。签名私钥路径由发布端通过 `COMICSTUDIO_SIGNING_KEY` 提供。首次生成启动器使用仓库内固定的公钥。
+
+```powershell
+$src = ".\源码备份_comic-studio"
+$program = ".\release-assets\program-1.1.0"
+$out = ".\release-assets\v1.1.0"
+$pub = Join-Path $src "release_public_key.pem"
+python "$src\rebuild_portable.py" ".\漫创工坊.exe.v10-original.bak" $program --public-key $pub
+python "$src\official_assets.py" build --output-dir $out
+python "$src\release_assets.py" $program $out --private-key $env:COMICSTUDIO_SIGNING_KEY
+python "$src\build_portable_bundle.py" $out --commit (git rev-parse HEAD)
+```
+
+签名清单会绑定当前提交、版本、更新说明与包摘要。若某次更新还需替换特定运行文件或程序目录中的素材清单，可用 `release_assets.py --components` 提供明确的 JSON 路径数组，并把这些文件放入构建目录。
+
+源码提交推送到 `origin/main` 后，使用已获得发布权限的 GitHub CLI 创建并核验草稿。加入 `--publish` 会把核验通过的草稿设为最新正式版。
+
+```powershell
+python "$src\publish_release.py" --assets $out --public-key $pub --extra "$out\ComicStudio-1.1.0-windows-x64-portable.zip" --extra "$out\comicstudio-media-v1.1.0.zip" --extra "$out\comicstudio-ocr-v1.1.0.zip" --extra ".\assets\official_assets.json" --publish
+```

@@ -4,18 +4,22 @@ import json
 import base64
 import mmap
 import math
+from pathlib import Path
 import shutil
 import tempfile
 import subprocess
 import zlib
 import numpy as np
 from PIL import Image
-from PyQt6.QtCore import Qt, QUrl, QRect, QPoint, QTimer, QThread, pyqtSignal
-from PyQt6.QtGui import QPainter, QColor, QPen, QPixmap, QImage, QFont
+from PyQt6.QtCore import Qt, QUrl, QRect, QPoint, QTimer, QThread, pyqtSignal, QSize
+from PyQt6.QtGui import QPainter, QColor, QPen, QPixmap, QImage, QFont, QCursor, QDesktopServices
+from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QApplication,
     QWidget,
+    QSizePolicy,
     QVBoxLayout,
+    QLayout,
     QHBoxLayout,
     QLineEdit,
     QPushButton,
@@ -40,6 +44,7 @@ from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtWebEngineCore import (
     QWebEngineProfile,
     QWebEnginePage,
+    QWebEngineScript,
     QWebEngineSettings,
     QWebEngineUrlRequestInterceptor,
     QWebEngineDownloadRequest,
@@ -68,6 +73,42 @@ from engines.chapter_exporter import (
 )
 from desktop.slice_review_dialog import SliceReviewDialog
 from desktop.translator_dialog import TranslatorSettingsDialog
+from desktop.ui_icons import make_icon
+from desktop import browser_workspace
+from desktop.chrome_pipe import installed_chrome
+from desktop.chrome_view import ChromeSession, ChromeView
+
+WEB_VIEWS = (QWebEngineView, ChromeView)
+DEFAULT_PAGE = "https://www.kuaikanmanhua.com/"
+
+_BROWSER_STYLE = """
+QWidget#browserPane, QFrame#addressBar, QFrame#toolBar {background:#fff;color:#263442;}
+QFrame#addressBar, QFrame#toolBar {border:0;border-bottom:1px solid #d8dfe5;}
+QFrame#translatorBar {background:#f6f8fa;border:1px solid #dce2e7;border-radius:5px;}
+QFrame[browserActivity="true"] {background:#f6f8fa;border:1px solid #dce2e7;border-radius:5px;}
+QFrame[browserActivity="true"] QLabel {color:#344652;font-weight:600;}
+QPushButton[activityAction="stop"] {color:#8b3035;border-color:#dcbdc0;}
+QPushButton[activityAction="stop"]:hover {background:#fbefef;}
+QPushButton[activityAction="save"] {color:#185746;border-color:#8ebcae;}
+QPushButton[activityAction="save"]:hover {background:#e0f1eb;}
+QPushButton {background:#fff;color:#283744;border:1px solid #ccd5dc;border-radius:5px;
+             font-size:12px;padding:0 7px;}
+QPushButton:hover {background:#edf3f6;border-color:#9eafbd;}
+QPushButton:checked {background:#e0f1eb;color:#185746;border-color:#8ebcae;}
+QPushButton:pressed {background:#dce9ed;}
+QPushButton:focus, QLineEdit:focus {border:2px solid #287f77;}
+QPushButton:disabled {color:#65717a;background:#f1f3f5;border-color:#d9dfe3;}
+QPushButton[iconOnly="true"] {padding:0;}
+QLineEdit {background:#f7f9fa;color:#24333f;border:1px solid #cbd4da;border-radius:5px;padding:0 8px;}
+QLabel {color:#475569;border:0;}
+QTabWidget::pane {background:#fff;border:1px solid #d8dfe5;}
+QTabBar::tab {color:#50606c;background:#f4f6f8;border:1px solid #d8dfe5;border-bottom:0;
+              padding:4px 9px;border-top-left-radius:5px;border-top-right-radius:5px;}
+QTabBar::tab:selected {background:#fff;color:#214e50;border-top:2px solid #378b81;}
+QTabBar::tab:focus {border-color:#287f77;}
+QMenu {background:#fff;color:#24333f;border:1px solid #cbd4da;padding:3px;}
+QMenu::item:selected {background:#ddeee9;color:#174d40;}
+"""
 
 
 def _qpixmap_to_rgb_array(pixmap: QPixmap) -> np.ndarray:
@@ -261,7 +302,7 @@ _JS_CHECK_IMAGES = r"""
       if (r.width < 120 && r.height < 120) continue;
       visible++;
       var src = im.currentSrc || im.src || '';
-      if (src && (!im.complete || im.naturalWidth === 0)) {
+      if (!src || !im.complete || im.naturalWidth <= 2) {
         pending++;
       }
     }
@@ -632,6 +673,24 @@ class _ChapterExportWorker(QThread):
                     mode="complete_html",
                 )
                 self.finished_ok.emit(res)
+            elif self.mode == "chrome_images":
+                pipe, session, frame_id, urls = self.payload
+                paths = []
+                try:
+                    for i, url in enumerate(urls):
+                        resource = pipe.call("Page.getResourceContent", {"frameId": frame_id, "url": url}, session)
+                        if not resource.get("base64Encoded"):
+                            raise ValueError("Chrome 未返回原始图像")
+                        path = Path(self.cleanup_dir) / str(i)
+                        path.write_bytes(base64.b64decode(resource["content"], validate=True))
+                        with Image.open(path) as img:
+                            img.verify()
+                        paths.append(path)
+                except (KeyError, OSError, ValueError):
+                    self.need_scroll_fallback.emit("Chrome 中的原图未齐，改用滚屏存整话")
+                    return
+                self.finished_ok.emit(export_chapter_package_from_images(
+                    paths, self.output_root, self.chapter_title, self.source_url, mode=self.mode))
             elif self.mode == "local_images":
                 res = export_chapter_package_from_images(
                     self.payload,
@@ -659,6 +718,22 @@ class _ChapterExportWorker(QThread):
                 shutil.rmtree(self.cleanup_dir, ignore_errors=True)
 
 
+def _freeze_tabs(tabs):
+    frame = tabs.grab()
+    view = tabs.currentWidget()
+    area = QRect()
+    page = None
+    if isinstance(view, ChromeView):
+        page = view.grab()
+        if page.isNull():
+            return QPixmap(), None, area
+        area = QRect(view.mapTo(tabs, QPoint()), view.size())
+        painter = QPainter(frame)
+        painter.drawPixmap(area, page)
+        painter.end()
+    return frame, page, area
+
+
 class SnipOverlay(QWidget):
     """覆盖在左侧浏览区上的零闪烁高清框选截图蒙版（冻结帧，丝滑 60fps 拖拽）"""
 
@@ -678,7 +753,7 @@ class SnipOverlay(QWidget):
 
     def activate(self):
         # 激活瞬间冻结当前浏览器画面，拖拽时完全零卡顿、零重绘闪烁
-        self.frozen_pixmap = self.target_widget.grab()
+        self.frozen_pixmap, self.page_frame, self.page_area = _freeze_tabs(self.target_widget)
         self.setGeometry(self.target_widget.rect())
         self.origin = QPoint()
         self.current = QPoint()
@@ -731,17 +806,24 @@ class SnipOverlay(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.dragging:
             self.dragging = False
+            self.current = event.position().toPoint()
             r = QRect(self.origin, self.current).normalized()
             self.hide()
             if r.width() >= 12 and r.height() >= 12 and not self.frozen_pixmap.isNull():
-                dpr = self.frozen_pixmap.devicePixelRatio()
+                source = self.frozen_pixmap
+                if self.page_frame is not None and self.page_area.contains(r):
+                    # Convert relative to the actual renderer, so fractional Windows
+                    # scaling never rounds the tab frame into the selected pixels.
+                    source = self.page_frame
+                    r.translate(-self.page_area.topLeft())
+                dpr = source.devicePixelRatio()
                 src_r = QRect(
                     int(r.x() * dpr),
                     int(r.y() * dpr),
                     int(r.width() * dpr),
                     int(r.height() * dpr),
                 )
-                pix = self.frozen_pixmap.copy(src_r)
+                pix = source.copy(src_r)
                 pix.setDevicePixelRatio(1.0)
                 self.captured.emit(pix)
             else:
@@ -787,7 +869,7 @@ class SmartSnapOverlay(QWidget):
         content_rect_logical: QRect，当前激活内容区在 target_widget 内的逻辑区域（排除顶部标签栏）。
         col_hint_phys: 可选 (x1, x2) 漫画主栏在 content_rect 内的物理像素参考。
         """
-        self.frozen_pixmap = self.target_widget.grab()
+        self.frozen_pixmap, _, _ = _freeze_tabs(self.target_widget)
         self.dpr = float(self.frozen_pixmap.devicePixelRatio() or 1.0)
         self.setGeometry(self.target_widget.rect())
         self.captured_boxes = []
@@ -1088,6 +1170,12 @@ class _ComicWebPage(QWebEnginePage):
     def __init__(self, profile, browser_pane, parent=None):
         super().__init__(profile, parent)
         self.browser_pane = browser_pane
+        watch = QWebEngineScript()
+        watch.setName("ComicStudio reading input")
+        watch.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+        watch.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+        watch.setSourceCode(browser_workspace.WATCH_READING_INPUT)
+        self.scripts().insert(watch)
 
     def createWindow(self, win_type):
         # 网页里点击新标签打开链接时，直接在左侧多标签栏新建标签页
@@ -1102,24 +1190,28 @@ class _LocalComicTab(QScrollArea):
         super().__init__()
         self.image_paths = list(image_paths)
         self.setWidgetResizable(True)
-        self.setStyleSheet("background:#1e293b; border:none;")
+        self.setStyleSheet("QScrollArea {background:#f4f6f8;border:none;}")
         self.container = QWidget()
         self.vbox = QVBoxLayout(self.container)
         self.vbox.setContentsMargins(0, 0, 0, 0)
         self.vbox.setSpacing(2)
-        self.vbox.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.vbox.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.vbox.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.labels = []
         self.pixmaps = []
         self.zoom = 1.0
 
         for path in image_paths:
             pm = QPixmap(path)
-            if pm.isNull():
-                continue
             lbl = QLabel()
             lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl.setPixmap(pm)
-            self.vbox.addWidget(lbl)
+            if pm.isNull():
+                lbl.setText(f"图片暂不可用 · {os.path.basename(path)}")
+                lbl.setToolTip(path)
+            else:
+                lbl.setPixmap(pm)
+            lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            self.vbox.addWidget(lbl, 0, Qt.AlignmentFlag.AlignHCenter)
             self.labels.append(lbl)
             self.pixmaps.append(pm)
 
@@ -1128,8 +1220,55 @@ class _LocalComicTab(QScrollArea):
     def set_zoom(self, factor):
         self.zoom = max(0.3, min(2.5, factor))
         for lbl, pm in zip(self.labels, self.pixmaps):
+            if pm.isNull():
+                continue
             w = max(80, int(pm.width() * self.zoom))
-            lbl.setPixmap(pm.scaledToWidth(w, Qt.TransformationMode.SmoothTransformation))
+            scaled = pm.scaledToWidth(w, Qt.TransformationMode.SmoothTransformation)
+            lbl.setPixmap(scaled)
+            lbl.setFixedSize(scaled.deviceIndependentSize().toSize())
+
+    def snapshot_position(self, project):
+        y = self.verticalScrollBar().value()
+        index = next((i for i, label in enumerate(self.labels)
+                      if label.y() + label.height() > y), max(0, len(self.labels) - 1))
+        if hasattr(self, "_pending_position"):
+            index, offset = self._pending_position
+        else:
+            offset = y - self.labels[index].y() if self.labels else 0
+        return {"kind": "local", "images": [browser_workspace.encode_path(p, project) for p in self.image_paths],
+                "index": index, "offset": offset, "x": self.horizontalScrollBar().value(), "zoom": self.zoom}
+
+    def restore_position(self, record):
+        if not self.labels:
+            return
+        self.set_zoom(browser_workspace.zoom_value(record.get("zoom")))
+        index = min(len(self.labels)-1, max(0, browser_workspace.coordinate(record.get("index"))))
+        self._pending_position = (index, browser_workspace.coordinate(record.get("offset")))
+        self._restore_x = browser_workspace.coordinate(record.get("x"))
+        QTimer.singleShot(0, self._place_image_if_alive)
+
+    def _place_image(self):
+        if not hasattr(self, "_pending_position") or not self.isVisible():
+            return
+        index, offset = self._pending_position
+        self.container.layout().activate()
+        self.horizontalScrollBar().setValue(self._restore_x)
+        self.verticalScrollBar().setValue(self.labels[index].y() + offset)
+        if not self.pixmaps[index].isNull():
+            del self._pending_position
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._place_image_if_alive)
+
+    def _place_image_if_alive(self):
+        if not sip.isdeleted(self):
+            self._place_image()
+
+    def wheelEvent(self, event):
+        if hasattr(self, "_pending_position"):
+            del self._pending_position
+        super().wheelEvent(event)
 
 
 class BrowserPane(QWidget):
@@ -1138,28 +1277,52 @@ class BrowserPane(QWidget):
     screenshot_captured = pyqtSignal(QPixmap)
     status_message = pyqtSignal(str)
 
-    def __init__(self, profile_dir, parent=None, *, import_batch):
+    def __init__(self, profile_dir, parent=None, *, import_batch, data_dir=None, project_id=None):
         super().__init__(parent)
+        self.setObjectName("browserPane")
+        self.setStyleSheet(_BROWSER_STYLE)
         self._import_batch = import_batch
-        os.makedirs(profile_dir, exist_ok=True)
-        self.profile_dir = profile_dir
-        self.bookmarks_file = os.path.join(profile_dir, "custom_bookmarks.json")
+        self._workspace_closed = False
+        self._active_downloads = set()
+        self._data_dir = os.path.abspath(data_dir or os.path.dirname(os.path.abspath(profile_dir)))
+        self.project_dir = browser_workspace.project_directory(self._data_dir, project_id) if project_id else None
+        prefs = Path(self._data_dir) / "browser_profile" if self.project_dir else Path(profile_dir)
+        prefs.mkdir(parents=True, exist_ok=True)
+        self.profile_dir = str(prefs)
+        self.bookmarks_file = str(prefs / "custom_bookmarks.json")
         self.custom_bookmarks = self._load_custom_bookmarks()
-
-        self.profile = QWebEngineProfile("ComicStudioProfile", self)
-        self.profile.setPersistentStoragePath(profile_dir)
-        self.profile.setCachePath(os.path.join(profile_dir, "cache"))
-        self.profile.setPersistentCookiesPolicy(
-            QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
-        )
-        # 挂载轻量级安全广告拦截器 + 屏蔽恶意弹窗广告，大幅提升第三方漫画站流畅度
-        self._ad_blocker = _ComicAdBlocker(self)
-        self.profile.setUrlRequestInterceptor(self._ad_blocker)
-        wset = self.profile.settings()
-        wset.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
-        wset.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
-        wset.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
-        self.profile.downloadRequested.connect(self._on_profile_download_requested)
+        self.chrome = None
+        self.profile = None
+        runtime = Path(self._data_dir) / "browser_profiles" / project_id if self.project_dir else prefs
+        notice = ""
+        if os.name == "nt" and self.project_dir and os.environ.get("COMICSTUDIO_BROWSER", "chrome").lower() != "qt":
+            try:
+                self.chrome = ChromeSession(runtime / "chrome", self)
+                self.chrome.popup.connect(lambda target: self.add_web_tab(target=target))
+                self.chrome.status.connect(self.status_message)
+            except (OSError, RuntimeError) as exc:
+                notice = f"Chrome 暂不可用，已使用兼容浏览器。{exc}"
+        if not self.chrome:
+            qt_dir = runtime / "qt" if self.project_dir else runtime
+            self.profile = QWebEngineProfile("ComicStudio_" + (project_id or "Legacy"), self)
+            self.profile.setPersistentStoragePath(str(qt_dir))
+            self.profile.setCachePath(str(qt_dir / "cache"))
+            self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+            self._ad_blocker = _ComicAdBlocker(self)
+            self.profile.setUrlRequestInterceptor(self._ad_blocker)
+            settings = self.profile.settings()
+            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
+            self.profile.downloadRequested.connect(self._on_profile_download_requested)
+        if self.project_dir and not notice:
+            marker = runtime / ("chrome" if self.chrome else "qt") / ".workspace-created"
+            if not marker.exists():
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+                notice = "此分集使用独立浏览会话，需要登录的网站请在本分集登录。"
+        if notice:
+            QTimer.singleShot(0, lambda: self.status_message.emit(notice) if not self._workspace_closed else None)
 
         # 自动滚屏状态（支持 "slice" 切格入表 / "export" 滚屏存整话 / "export_translated" 带译文存整话）
         self._scroll_active = False
@@ -1173,7 +1336,7 @@ class BrowserPane(QWidget):
         self._scroll_img_wait_ms = 0
 
         # 💾 存整话（方案 A：有序原图 + AI读图页）状态
-        self._export_cfg_file = os.path.join(profile_dir, "chapter_export_cfg.json")
+        self._export_cfg_file = str(prefs / "chapter_export_cfg.json")
         self._export_dir = self._load_export_dir()
         self._ch_export_busy = False
         self._ch_export_worker = None
@@ -1183,7 +1346,6 @@ class BrowserPane(QWidget):
         self._ch_save_timeout.timeout.connect(self._on_chapter_html_save_timeout)
 
         # 🌐 漫创看翻（生肉韩漫实时覆盖翻译）状态
-        self._data_dir = os.path.dirname(os.path.abspath(profile_dir))
         self._kanfan_cfg = load_translator_config(self._data_dir)
         self._kanfan_enabled = False
         self._kanfan_visible = True
@@ -1218,66 +1380,84 @@ class BrowserPane(QWidget):
         self._kf_chap_fast_collecting = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(4, 4, 2, 4)
-        root.setSpacing(4)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # 顶部地址栏 + 3大截屏神器按钮
-        bar = QHBoxLayout()
-        bar.setSpacing(4)
+        # 地址栏与右侧工作台顶栏等高。
+        top_bar_frame = QFrame()
+        top_bar_frame.setObjectName("addressBar")
+        top_bar_frame.setFixedHeight(46)
+        bar = QHBoxLayout(top_bar_frame)
+        bar.setContentsMargins(8, 0, 8, 0)
+        bar.setSpacing(5)
 
-        self.btn_back = QPushButton("◀")
-        self.btn_fwd = QPushButton("▶")
-        self.btn_reload = QPushButton("↻")
-        for b in (self.btn_back, self.btn_fwd, self.btn_reload):
-            b.setFixedSize(26, 26)
+        self.btn_back = QPushButton()
+        self.btn_fwd = QPushButton()
+        self.btn_reload = QPushButton()
+        for b, ico_nm, tip in (
+            (self.btn_back, "arrow_left", "后退"),
+            (self.btn_fwd, "arrow_right", "前进"),
+            (self.btn_reload, "refresh", "刷新页面"),
+        ):
+            b.setIcon(make_icon(ico_nm, "#475569", 14, 1.9))
+            b.setIconSize(QSize(14, 14))
+            b.setFixedSize(28, 28)
+            b.setProperty("iconOnly", True)
+            b.setAccessibleName(tip)
+            b.setToolTip(tip)
+            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
         self.url_edit = QLineEdit()
+        self.url_edit.setAccessibleName("漫画网址")
         self.url_edit.setPlaceholderText("输入任意漫画/韩漫网址按回车打开...")
-        self.url_edit.setFixedHeight(26)
+        self.url_edit.setFixedHeight(28)
 
         self.btn_go = QPushButton("打开")
-        self.btn_go.setFixedHeight(26)
+        self.btn_go.setFixedHeight(28)
+        self.btn_go.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
-        self.btn_snip = QPushButton("✂ 框选(F2)")
-        self.btn_snip.setFixedHeight(26)
-        self.btn_snip.setToolTip("自由拖框截图（适合截局部特写/人物头像，快捷键 F1 / F2 / Alt+S）")
-        self.btn_snip.setStyleSheet(
-            "QPushButton{background:#0ea5e9;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 8px;}"
-            "QPushButton:hover{background:#0284c7;}"
-        )
+        self.btn_snip = QPushButton(" 框选")
+        self.btn_snip.setIcon(make_icon("scissors", "#0369a1", 13, 1.9))
+        self.btn_snip.setIconSize(QSize(13, 13))
+        self.btn_snip.setFixedHeight(28)
+        self.btn_snip.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_snip.setToolTip("自由拖框截图（快捷键 F1 / F2 / Alt+S）")
 
-        self.btn_snap = QPushButton("🎯 吸格(F3)")
-        self.btn_snap.setFixedHeight(26)
-        self.btn_snap.setToolTip("边看边截极速版：鼠标指哪格自动吸边，左键点一下即截！（Shift+点击可连拍，快捷键 F3）")
-        self.btn_snap.setStyleSheet(
-            "QPushButton{background:#10b981;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 8px;}"
-            "QPushButton:hover{background:#059669;}"
-        )
+        self.btn_snap = QPushButton(" 吸格")
+        self.btn_snap.setIcon(make_icon("target", "#047857", 13, 1.9))
+        self.btn_snap.setIconSize(QSize(13, 13))
+        self.btn_snap.setFixedHeight(28)
+        self.btn_snap.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_snap.setToolTip("边看边截极速版：鼠标指哪格自动吸边，左键即截（Shift+点击连拍，快捷键 F3）")
 
-        self.btn_autoscroll = QPushButton("📸 滚屏切整话")
-        self.btn_autoscroll.setFixedHeight(26)
+        self.btn_autoscroll = QPushButton(" 切整话")
+        self.btn_autoscroll.setIcon(make_icon("camera", "#6d28d9", 13, 1.9))
+        self.btn_autoscroll.setIconSize(QSize(13, 13))
+        self.btn_autoscroll.setFixedHeight(28)
+        self.btn_autoscroll.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_autoscroll.setToolTip("自动滚屏拼接并切格，可直接导入右表或先筛选")
-        self.btn_autoscroll.setStyleSheet(
-            "QPushButton{background:#8b5cf6;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 9px;}"
-            "QPushButton:hover{background:#7c3aed;}"
-        )
 
-        self.btn_save_chapter = QPushButton("💾 存整话")
-        self.btn_save_chapter.setFixedHeight(26)
+        self.btn_save_chapter = QPushButton(" 存整话")
+        self.btn_save_chapter.setIcon(make_icon("save", "#92400e", 13, 1.9))
+        self.btn_save_chapter.setIconSize(QSize(13, 13))
+        self.btn_save_chapter.setFixedHeight(28)
+        self.btn_save_chapter.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_save_chapter.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.btn_save_chapter.customContextMenuRequested.connect(self._open_save_chapter_menu)
-        self.btn_save_chapter.setStyleSheet(
-            "QPushButton{background:#f59e0b;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 9px;}"
-            "QPushButton:hover{background:#d97706;}"
-            "QPushButton:disabled{background:#cbd5e1;color:#64748b;}"
-        )
         self._refresh_save_chapter_tooltip()
 
-        self.btn_zoom_out = QPushButton("-")
+        self.btn_zoom_out = QPushButton()
         self.lbl_zoom = QLabel("100%")
-        self.btn_zoom_in = QPushButton("+")
-        self.btn_zoom_out.setFixedSize(22, 26)
-        self.btn_zoom_in.setFixedSize(22, 26)
+        self.btn_zoom_in = QPushButton()
+        for zb, zico in ((self.btn_zoom_out, "minus"), (self.btn_zoom_in, "plus")):
+            name = "缩小" if zico == "minus" else "放大"
+            zb.setProperty("iconOnly", True)
+            zb.setAccessibleName(name)
+            zb.setToolTip(name)
+            zb.setIcon(make_icon(zico, "#475569", 12, 2.0))
+            zb.setIconSize(QSize(12, 12))
+            zb.setFixedSize(24, 26)
+            zb.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
         bar.addWidget(self.btn_back)
         bar.addWidget(self.btn_fwd)
@@ -1291,80 +1471,82 @@ class BrowserPane(QWidget):
         bar.addWidget(self.btn_zoom_out)
         bar.addWidget(self.lbl_zoom)
         bar.addWidget(self.btn_zoom_in)
-        root.addLayout(bar)
+        root.addWidget(top_bar_frame)
 
-        # 快捷漫画站书签栏（支持收藏用户自己的韩漫/条漫网站）+ 打开本地漫画
+        # 快捷漫画站书签栏 + 翻译条容器
+        sub_bars = QFrame()
+        sub_bars.setObjectName("toolBar")
+        sb_lay = QVBoxLayout(sub_bars)
+        sb_lay.setContentsMargins(8, 6, 8, 6)
+        sb_lay.setSpacing(5)
+
         self.bm_bar_wrap = QWidget()
         self.bm_bar = QHBoxLayout(self.bm_bar_wrap)
         self.bm_bar.setContentsMargins(0, 0, 0, 0)
         self.bm_bar.setSpacing(4)
-        root.addWidget(self.bm_bar_wrap)
+        sb_lay.addWidget(self.bm_bar_wrap)
         self._rebuild_bookmark_bar()
 
-        # 🌐 漫创看翻 · 生肉实时自动翻译控制条（与看翻插件体验一致，高精度视觉大模型直译）
+        # 漫创看翻 · 生肉实时自动翻译控制条（精致冰蓝矢量胶囊）
         self.kanfan_bar = QFrame()
-        self.kanfan_bar.setStyleSheet(
-            "QFrame{background:#f0f9ff;border:1px solid #bae6fd;border-radius:5px;}"
-        )
+        self.kanfan_bar.setObjectName("translatorBar")
         kf_lay = QHBoxLayout(self.kanfan_bar)
         kf_lay.setContentsMargins(6, 3, 6, 3)
         kf_lay.setSpacing(5)
 
-        self.btn_kanfan_toggle = QPushButton("🌐 看翻翻译:关")
+        self.btn_kanfan_toggle = QPushButton(" 看翻翻译:关")
+        self.btn_kanfan_toggle.setIcon(make_icon("globe", "#0284c7", 13, 1.85))
+        self.btn_kanfan_toggle.setIconSize(QSize(13, 13))
         self.btn_kanfan_toggle.setCheckable(True)
-        self.btn_kanfan_toggle.setFixedHeight(23)
-        self.btn_kanfan_toggle.setToolTip("开启后自动翻译当前生肉漫画，并随你滚屏自动翻译后续画面（和看翻插件一致）")
+        self.btn_kanfan_toggle.setFixedHeight(25)
+        self.btn_kanfan_toggle.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_kanfan_toggle.setToolTip("开启后自动翻译当前生肉漫画，并随你滚屏自动翻译后续画面")
         self.btn_kanfan_toggle.toggled.connect(self._on_kanfan_toggled)
 
-        self.btn_kanfan_once = QPushButton("⚡ 译本屏")
-        self.btn_kanfan_once.setFixedHeight(23)
-        self.btn_kanfan_once.setToolTip("立即高精度翻译当前屏幕内的韩文/外文气泡并覆盖显示（快捷键 F4）")
-        self.btn_kanfan_once.setStyleSheet(
-            "QPushButton{background:#ffffff;color:#0369a1;border:1px solid #7dd3fc;border-radius:4px;padding:0 7px;font-size:11px;font-weight:bold;}"
-            "QPushButton:hover{background:#e0f2fe;}"
-        )
+        self.btn_kanfan_once = QPushButton(" 译本屏")
+        self.btn_kanfan_once.setIcon(make_icon("zap", "#0284c7", 13, 1.85))
+        self.btn_kanfan_once.setIconSize(QSize(13, 13))
+        self.btn_kanfan_once.setFixedHeight(25)
+        self.btn_kanfan_once.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_kanfan_once.setToolTip("立即高精度翻译当前屏幕内的韩文/外文气泡（快捷键 F4）")
         self.btn_kanfan_once.clicked.connect(lambda: self.translate_current_screen(force=True))
 
-        self.btn_kanfan_chapter = QPushButton("🚀 译整话")
-        self.btn_kanfan_chapter.setFixedHeight(23)
-        self.btn_kanfan_chapter.setToolTip("一键自动滚屏翻译整话所有韩文气泡，译完自动回到开头直接顺滑看熟肉（随时可点停止）")
-        self.btn_kanfan_chapter.setStyleSheet(
-            "QPushButton{background:#4f46e5;color:#fff;border:none;border-radius:4px;padding:0 8px;font-size:11px;font-weight:bold;}"
-            "QPushButton:hover{background:#4338ca;}"
-        )
+        self.btn_kanfan_chapter = QPushButton(" 译整话")
+        self.btn_kanfan_chapter.setIcon(make_icon("rocket", "#4338ca", 13, 1.9))
+        self.btn_kanfan_chapter.setIconSize(QSize(13, 13))
+        self.btn_kanfan_chapter.setFixedHeight(25)
+        self.btn_kanfan_chapter.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_kanfan_chapter.setToolTip("一键并发翻译整话所有外文气泡，译完自动回顶看熟肉")
         self.btn_kanfan_chapter.clicked.connect(lambda: self.start_kanfan_chapter(None))
 
-        self.btn_kanfan_vis = QPushButton("👁 译文:显")
+        self.btn_kanfan_vis = QPushButton(" 译文:显")
+        self.btn_kanfan_vis.setIcon(make_icon("eye", "#475569", 13, 1.8))
+        self.btn_kanfan_vis.setIconSize(QSize(13, 13))
         self.btn_kanfan_vis.setCheckable(True)
         self.btn_kanfan_vis.setChecked(True)
-        self.btn_kanfan_vis.setFixedHeight(23)
+        self.btn_kanfan_vis.setFixedHeight(25)
+        self.btn_kanfan_vis.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_kanfan_vis.setToolTip("一键显示/隐藏网页上的中文气泡覆盖层，随时对比生肉原图")
-        self.btn_kanfan_vis.setStyleSheet(
-            "QPushButton{background:#ffffff;color:#334155;border:1px solid #cbd5e1;border-radius:4px;padding:0 7px;font-size:11px;}"
-            "QPushButton:hover{background:#f1f5f9;}"
-        )
         self.btn_kanfan_vis.toggled.connect(self._on_kanfan_vis_toggled)
 
-        self.btn_kanfan_clear = QPushButton("🧹 清译文")
-        self.btn_kanfan_clear.setFixedHeight(23)
+        self.btn_kanfan_clear = QPushButton(" 清译文")
+        self.btn_kanfan_clear.setIcon(make_icon("broom", "#64748b", 13, 1.8))
+        self.btn_kanfan_clear.setIconSize(QSize(13, 13))
+        self.btn_kanfan_clear.setFixedHeight(25)
+        self.btn_kanfan_clear.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_kanfan_clear.setToolTip("清空当前网页译文覆盖层并重置上下文缓存")
-        self.btn_kanfan_clear.setStyleSheet(
-            "QPushButton{background:#ffffff;color:#64748b;border:1px solid #cbd5e1;border-radius:4px;padding:0 7px;font-size:11px;}"
-            "QPushButton:hover{background:#fee2e2;color:#dc2626;border-color:#fca5a5;}"
-        )
         self.btn_kanfan_clear.clicked.connect(self.clear_kanfan_overlays)
 
-        self.btn_kanfan_cfg = QPushButton("⚙ 翻译设置")
-        self.btn_kanfan_cfg.setFixedHeight(23)
-        self.btn_kanfan_cfg.setToolTip("切换云端高精度视觉大模型 / 本机 RTX 5060 Ti 离线 Ollama、配置固定人名词表与精度实测")
-        self.btn_kanfan_cfg.setStyleSheet(
-            "QPushButton{background:#ffffff;color:#475569;border:1px solid #cbd5e1;border-radius:4px;padding:0 7px;font-size:11px;}"
-            "QPushButton:hover{background:#e2e8f0;}"
-        )
+        self.btn_kanfan_cfg = QPushButton(" 设置")
+        self.btn_kanfan_cfg.setIcon(make_icon("settings", "#475569", 13, 1.8))
+        self.btn_kanfan_cfg.setIconSize(QSize(13, 13))
+        self.btn_kanfan_cfg.setFixedHeight(25)
+        self.btn_kanfan_cfg.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_kanfan_cfg.setToolTip("切换本地离线 OCR+Ollama / 云端大模型、配置固定人名词表与精度实测")
         self.btn_kanfan_cfg.clicked.connect(self.open_translator_settings)
 
         self.lbl_kanfan_status = QLabel("")
-        self.lbl_kanfan_status.setStyleSheet("color:#0369a1;font-size:11px;border:none;")
+        self.lbl_kanfan_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         kf_lay.addWidget(self.btn_kanfan_toggle)
         kf_lay.addWidget(self.btn_kanfan_once)
@@ -1373,25 +1555,20 @@ class BrowserPane(QWidget):
         kf_lay.addWidget(self.btn_kanfan_clear)
         kf_lay.addWidget(self.btn_kanfan_cfg)
         kf_lay.addWidget(self.lbl_kanfan_status, 1)
-        root.addWidget(self.kanfan_bar)
+        sb_lay.addWidget(self.kanfan_bar)
+        root.addWidget(sub_bars)
         self._refresh_kanfan_ui()
 
         # 🚀 一键译整话实时进度条（默认隐藏）
         self.kf_chap_banner = QFrame()
-        self.kf_chap_banner.setStyleSheet(
-            "QFrame{background:#eef2ff;border:1px solid #818cf8;border-radius:5px;}"
-        )
+        self.kf_chap_banner.setProperty("browserActivity", True)
         kcb_lay = QHBoxLayout(self.kf_chap_banner)
         kcb_lay.setContentsMargins(8, 4, 8, 4)
         kcb_lay.setSpacing(8)
         self.lbl_kf_chap_progress = QLabel("🚀 正在准备一键翻译整话...")
-        self.lbl_kf_chap_progress.setStyleSheet("color:#3730a3;font-weight:bold;font-size:12px;border:none;")
         self.btn_stop_kf_chap = QPushButton("⏹ 停止并回到开头")
         self.btn_stop_kf_chap.setFixedHeight(24)
-        self.btn_stop_kf_chap.setStyleSheet(
-            "QPushButton{background:#ef4444;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 10px;}"
-            "QPushButton:hover{background:#dc2626;}"
-        )
+        self.btn_stop_kf_chap.setProperty("activityAction", "stop")
         self.btn_stop_kf_chap.clicked.connect(lambda: self.stop_kanfan_chapter(return_to_start=True, finished=False))
         kcb_lay.addWidget(self.lbl_kf_chap_progress, 1)
         kcb_lay.addWidget(self.btn_stop_kf_chap)
@@ -1400,26 +1577,17 @@ class BrowserPane(QWidget):
 
         # 自动滚屏实时状态条（默认隐藏）
         self.scroll_banner = QFrame()
-        self.scroll_banner.setStyleSheet(
-            "QFrame{background:#ede9fe;border:1px solid #a78bfa;border-radius:5px;}"
-        )
+        self.scroll_banner.setProperty("browserActivity", True)
         sb_lay = QHBoxLayout(self.scroll_banner)
         sb_lay.setContentsMargins(8, 4, 8, 4)
         sb_lay.setSpacing(8)
         self.lbl_scroll_progress = QLabel("📸 自动滚屏准备中...")
-        self.lbl_scroll_progress.setStyleSheet("color:#5b21b6;font-weight:bold;font-size:12px;border:none;")
         self.btn_stop_and_slice = QPushButton("⏹ 停止并立即切图")
         self.btn_stop_and_slice.setFixedHeight(24)
-        self.btn_stop_and_slice.setStyleSheet(
-            "QPushButton{background:#10b981;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 10px;}"
-            "QPushButton:hover{background:#059669;}"
-        )
+        self.btn_stop_and_slice.setProperty("activityAction", "save")
         self.btn_cancel_scroll = QPushButton("✖ 取消")
         self.btn_cancel_scroll.setFixedHeight(24)
-        self.btn_cancel_scroll.setStyleSheet(
-            "QPushButton{background:#ef4444;color:#fff;border:none;border-radius:4px;padding:0 8px;}"
-            "QPushButton:hover{background:#dc2626;}"
-        )
+        self.btn_cancel_scroll.setProperty("activityAction", "stop")
         self.btn_stop_and_slice.clicked.connect(lambda: self._finish_auto_scroll(cancelled=False))
         self.btn_cancel_scroll.clicked.connect(lambda: self._finish_auto_scroll(cancelled=True))
         sb_lay.addWidget(self.lbl_scroll_progress, 1)
@@ -1469,7 +1637,8 @@ class BrowserPane(QWidget):
         self.btn_zoom_out.clicked.connect(lambda: self._adjust_zoom(-0.1))
 
         # 默认打开快看漫画主页
-        self.add_web_tab("https://www.kuaikanmanhua.com/", switch=True)
+        if not self.project_dir:
+            self.add_web_tab(DEFAULT_PAGE)
 
     # ---------- Custom Bookmarks ----------
     def _load_custom_bookmarks(self):
@@ -1506,10 +1675,6 @@ class BrowserPane(QWidget):
         for title, url in defaults:
             btn = QPushButton(title)
             btn.setFixedHeight(22)
-            btn.setStyleSheet(
-                "QPushButton{background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:3px;padding:0 7px;font-size:11px;}"
-                "QPushButton:hover{background:#e2e8f0;}"
-            )
             btn.clicked.connect(lambda _, u=url: self.open_url_in_current_or_new(u))
             self.bm_bar.addWidget(btn)
 
@@ -1517,46 +1682,37 @@ class BrowserPane(QWidget):
             btn = QPushButton(f"★ {bm['title'][:8]}")
             btn.setFixedHeight(22)
             btn.setToolTip(f"{bm['url']}\n（右键可删除此书签）")
-            btn.setStyleSheet(
-                "QPushButton{background:#fefce8;color:#854d0e;border:1px solid #fde047;border-radius:3px;padding:0 7px;font-size:11px;}"
-                "QPushButton:hover{background:#fef08a;}"
-            )
             btn.clicked.connect(lambda _, u=bm["url"]: self.open_url_in_current_or_new(u))
             btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             btn.customContextMenuRequested.connect(lambda pos, i=idx, b=btn: self._bookmark_ctx_menu(i, b, pos))
             self.bm_bar.addWidget(btn)
 
-        btn_pin = QPushButton("⭐ 收藏此站")
+        btn_pin = QPushButton("收藏此站")
         btn_pin.setFixedHeight(22)
         btn_pin.setToolTip("把当前打开的韩漫/条漫网址固定到书签栏，下次一点就进")
-        btn_pin.setStyleSheet(
-            "QPushButton{background:#fffbeb;color:#b45309;border:1px solid #fcd34d;border-radius:3px;padding:0 7px;font-size:11px;}"
-            "QPushButton:hover{background:#fef3c7;}"
-        )
         btn_pin.clicked.connect(self._add_current_bookmark)
         self.bm_bar.addWidget(btn_pin)
 
-        btn_local = QPushButton("📂 本地漫画")
+        btn_local = QPushButton("本地漫画")
         btn_local.setFixedHeight(22)
-        btn_local.setStyleSheet(
-            "QPushButton{background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;border-radius:3px;padding:0 7px;font-size:11px;}"
-            "QPushButton:hover{background:#d1fae5;}"
-        )
         btn_local.clicked.connect(self.open_local_comic_tab)
         self.bm_bar.addWidget(btn_local)
 
         btn_new_tab = QPushButton("+ 新标签")
         btn_new_tab.setFixedHeight(22)
-        btn_new_tab.setStyleSheet(
-            "QPushButton{background:#f8fafc;color:#475569;border:1px solid #cbd5e1;border-radius:3px;padding:0 7px;font-size:11px;}"
-        )
         btn_new_tab.clicked.connect(lambda: self.add_web_tab("https://www.baidu.com/", switch=True))
         self.bm_bar.addWidget(btn_new_tab)
+        if os.name == "nt" and not installed_chrome():
+            install = QPushButton("安装 Chrome")
+            install.setFixedHeight(22)
+            install.setToolTip("打开 Google Chrome 官方下载页")
+            install.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://www.google.com/chrome/")))
+            self.bm_bar.addWidget(install)
         self.bm_bar.addStretch()
 
     def _add_current_bookmark(self):
         w = self.tabs.currentWidget()
-        if not isinstance(w, QWebEngineView):
+        if not isinstance(w, WEB_VIEWS):
             QMessageBox.information(self, "提示", "当前不是网页标签，无法收藏网址")
             return
         url = w.url().toString().strip()
@@ -1581,10 +1737,16 @@ class BrowserPane(QWidget):
             self._rebuild_bookmark_bar()
 
     # ---------- Tabs & Navigation ----------
-    def add_web_tab(self, url=None, switch=True):
-        view = QWebEngineView()
-        page = _ComicWebPage(self.profile, self, view)
-        view.setPage(page)
+    def add_web_tab(self, url=None, switch=True, *, target=None):
+        if self.chrome:
+            view = ChromeView(self.chrome, target, blocked_hosts=_SAFE_AD_HOSTS)
+        else:
+            view = QWebEngineView()
+            page = _ComicWebPage(self.profile, self, view)
+            view.setPage(page)
+        view._workspace_loaded = False
+        view._restore_pending = False
+        view._workspace_record = {}
         idx = self.tabs.addTab(view, "加载中...")
         if switch:
             self.tabs.setCurrentIndex(idx)
@@ -1599,9 +1761,78 @@ class BrowserPane(QWidget):
             view.setUrl(QUrl(url))
         return view
 
+    def snapshot_workspace(self, callback):
+        browser_workspace.snapshot(self, callback)
+
+    def owned_process_ids(self):
+        if self.chrome and not self.chrome.closed and self.chrome.pipe.process.poll() is None:
+            return [self.chrome.pipe.process.pid]
+        return []
+
+    def restore_workspace(self, state):
+        if self._workspace_closed:
+            return
+        for idx in reversed(range(self.tabs.count())):
+            self._dispose_tab(idx)
+        state = state if isinstance(state, dict) else {}
+        records = state.get("tabs")
+        for record in records if isinstance(records, list) else []:
+            if not isinstance(record, dict):
+                continue
+            if record.get("kind") == "local":
+                if not isinstance(record.get("images"), list):
+                    continue
+                files = [browser_workspace.decode_path(p, self.project_dir) for p in record["images"]]
+                files = [p for p in files if p]
+                if files:
+                    tab = self._add_local_files(files)
+                    tab.restore_position(record)
+                continue
+            raw = record.get("url")
+            url = QUrl(raw if isinstance(raw, str) and raw else "about:blank")
+            path = browser_workspace.decode_path(record.get("file"), self.project_dir)
+            if path:
+                url = QUrl.fromLocalFile(path)
+            if url.scheme().lower() not in ("https", "http", "file", "about"):
+                continue
+            view = self.add_web_tab(switch=False)
+            view._workspace_record = dict(record, url=url.toString())
+            view._restore_pending = bool(record.get("position"))
+            view.setZoomFactor(browser_workspace.zoom_value(record.get("zoom")))
+            view.setUrl(url)
+        if self.tabs.count():
+            active = state.get("active", 0)
+            self.tabs.setCurrentIndex(min(max(0, active if isinstance(active, int) else 0), self.tabs.count()-1))
+        else:
+            self.add_web_tab(DEFAULT_PAGE)
+
+    def close_workspace(self):
+        if self._workspace_closed:
+            return
+        self._workspace_closed = True
+        self._kanfan_watch_timer.stop()
+        self._ch_save_timeout.stop()
+        self._kanfan_enabled = False
+        self.cancel_active_capture_if_any()
+        for idx in reversed(range(self.tabs.count())):
+            self._dispose_tab(idx)
+        if self.chrome:
+            self.chrome.close()
+        if self.profile:
+            sip.delete(self.profile)
+            self.profile = None
+
+    def _dispose_tab(self, idx):
+        view = self.tabs.widget(idx)
+        self.tabs.removeTab(idx)
+        if isinstance(view, ChromeView):
+            view.dispose()
+        sip.delete(view)
+
     def open_url_in_current_or_new(self, url):
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
+            w._restore_pending = False
             w.setUrl(QUrl(url))
         else:
             self.add_web_tab(url, switch=True)
@@ -1613,10 +1844,14 @@ class BrowserPane(QWidget):
         if not files:
             return
         files.sort()
+        self._add_local_files(files)
+
+    def _add_local_files(self, files):
         tab = _LocalComicTab(files)
         title = f"本地:{os.path.basename(files[0])}"
         idx = self.tabs.addTab(tab, title[:16])
         self.tabs.setCurrentIndex(idx)
+        return tab
 
     # ---------- 🌐 漫创看翻（生肉韩漫实时覆盖翻译引擎） ----------
     def _kanfan_is_configured(self):
@@ -1627,28 +1862,26 @@ class BrowserPane(QWidget):
 
     def _refresh_kanfan_ui(self):
         if self._kanfan_enabled:
-            self.btn_kanfan_toggle.setText("🌐 看翻翻译:开")
-            self.btn_kanfan_toggle.setStyleSheet(
-                "QPushButton{background:#059669;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 9px;font-size:11px;}"
-                "QPushButton:hover{background:#047857;}"
-            )
+            self.btn_kanfan_toggle.setText(" 看翻:开")
+            self.btn_kanfan_toggle.setIcon(make_icon("globe", "#0369a1", 13, 1.9))
         else:
-            self.btn_kanfan_toggle.setText("🌐 看翻翻译:关")
-            self.btn_kanfan_toggle.setStyleSheet(
-                "QPushButton{background:#0284c7;color:#fff;font-weight:bold;border:none;border-radius:4px;padding:0 9px;font-size:11px;}"
-                "QPushButton:hover{background:#0369a1;}"
-            )
+            self.btn_kanfan_toggle.setText(" 看翻:关")
+            self.btn_kanfan_toggle.setIcon(make_icon("globe", "#0369a1", 13, 1.9))
 
-        self.btn_kanfan_vis.setText("👁 译文:显" if self._kanfan_visible else "🙈 译文:隐")
+        self.btn_kanfan_vis.setText(" 译文:显" if self._kanfan_visible else " 译文:隐")
         preset = get_preset_by_id(self._kanfan_cfg.get("preset_id"))
         short_model = (self._kanfan_cfg.get("model") or preset["model"])[:22]
         kind = (self._kanfan_cfg.get("kind") or "local_fast").lower()
-        mode_tag = "⚡极速本机" if kind == "local_fast" else ("本机视觉" if kind == "ollama" else "云端")
+        mode_tag = "极速本机" if kind == "local_fast" else ("本机视觉" if kind == "ollama" else "云端")
         if not self._kanfan_busy:
             if self._kanfan_is_configured():
-                self.lbl_kanfan_status.setText(f"{mode_tag}·{short_model}")
+                self.lbl_kanfan_status.setText(f"{mode_tag} · {short_model}")
             else:
-                self.lbl_kanfan_status.setText("点「⚙ 翻译设置」填Key或连本机Ollama即用")
+                self.lbl_kanfan_status.setText("点击「设置」配置本机 Ollama 或云端 Key")
+
+    def reload_translator_settings(self):
+        self._kanfan_cfg = load_translator_config(self._data_dir)
+        self._refresh_kanfan_ui()
 
     def open_translator_settings(self):
         dlg = TranslatorSettingsDialog(self._kanfan_cfg, self)
@@ -1690,12 +1923,12 @@ class BrowserPane(QWidget):
         self._kanfan_visible = bool(visible)
         self._refresh_kanfan_ui()
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             w.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})({'true' if visible else 'false'});")
 
     def clear_kanfan_overlays(self):
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             url = w.url().toString()
             self._kanfan_bands_by_url.pop(url, None)
             w.page().runJavaScript(_JS_KANFAN_CLEAR)
@@ -1704,6 +1937,7 @@ class BrowserPane(QWidget):
         self.status_message.emit("🧹 已清空当前网页翻译覆盖层与上下文缓存")
 
     def _on_web_load_started(self, view):
+        view._workspace_loaded = False
         if view is self.tabs.currentWidget():
             self.load_bar.setValue(8)
             self.load_bar.show()
@@ -1717,6 +1951,11 @@ class BrowserPane(QWidget):
                 self.load_bar.hide()
 
     def _on_web_load_finished(self, view, ok):
+        if self._workspace_closed or sip.isdeleted(view):
+            return
+        view._workspace_loaded = ok
+        if ok and view._restore_pending:
+            browser_workspace.restore_web(self, view)
         if view is self.tabs.currentWidget():
             self.load_bar.hide()
         if not ok or view is not self.tabs.currentWidget():
@@ -1729,7 +1968,7 @@ class BrowserPane(QWidget):
             QTimer.singleShot(700, lambda v=view, u=url: self._auto_translate_after_load(v, u))
 
     def _auto_translate_after_load(self, view, expected_url):
-        if not self._kanfan_enabled or self._scroll_active or self._kanfan_busy:
+        if self._workspace_closed or sip.isdeleted(view) or not self.isVisible() or not self._kanfan_enabled or self._scroll_active or self._kanfan_busy:
             return
         if view is self.tabs.currentWidget() and view.url().toString() == expected_url:
             self.translate_current_screen(force=False)
@@ -1760,19 +1999,19 @@ class BrowserPane(QWidget):
         return max(0.0, 1.0 - covered / h)
 
     def _poll_kanfan_scroll(self):
-        if not self._kanfan_enabled or self._kanfan_busy or self._scroll_active or self._kf_chap_active:
+        if not self.isVisible() or not self._kanfan_enabled or self._kanfan_busy or self._scroll_active or self._kf_chap_active:
             return
         if not self._kanfan_cfg.get("auto_translate_on_scroll", True):
             return
         w = self.tabs.currentWidget()
-        if not isinstance(w, QWebEngineView):
+        if not isinstance(w, WEB_VIEWS):
             return
         url = w.url().toString()
         if not url.startswith(("http://", "https://", "file://")):
             return
 
         def _on_poll(info):
-            if not isinstance(info, dict) or not self._kanfan_enabled or self._kanfan_busy or self._scroll_active:
+            if not self.isVisible() or not isinstance(info, dict) or not self._kanfan_enabled or self._kanfan_busy or self._scroll_active:
                 return
             cur_y = float(info.get("scrollTop", 0))
             vh = max(200.0, float(info.get("vh", 600)))
@@ -1796,7 +2035,7 @@ class BrowserPane(QWidget):
         先隐藏译文层 65ms 等 Chromium 重绘出干净生肉画面，执行完 callback 后立刻恢复显示。
         """
         need_hide = (
-            isinstance(view, QWebEngineView)
+            isinstance(view, WEB_VIEWS)
             and bool(self._kanfan_cfg.get("hide_overlay_on_capture", True))
             and self._kanfan_visible
         )
@@ -1807,6 +2046,8 @@ class BrowserPane(QWidget):
         view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(false);")
 
         def _do():
+            if self._workspace_closed or sip.isdeleted(view) or self.tabs.currentWidget() is not view:
+                return
             try:
                 callback()
             finally:
@@ -1820,7 +2061,7 @@ class BrowserPane(QWidget):
         if self._kanfan_busy or self._scroll_active:
             return
         w = self.tabs.currentWidget()
-        if not isinstance(w, QWebEngineView):
+        if not isinstance(w, WEB_VIEWS):
             if force:
                 QMessageBox.information(self, "提示", "当前标签页不是漫画网页，请切换到生肉漫画网页再翻译。")
             return
@@ -2006,7 +2247,7 @@ class BrowserPane(QWidget):
             QMessageBox.information(self, "提示", "当前有正在进行的滚屏或翻译任务，请稍候完成后再试。")
             return
         w = self.tabs.currentWidget()
-        if not isinstance(w, QWebEngineView):
+        if not isinstance(w, WEB_VIEWS):
             QMessageBox.information(self, "提示", "请先在左侧浏览器打开要翻译的生肉漫画章节网页。")
             return
         if not self._kanfan_is_configured():
@@ -2375,10 +2616,10 @@ class BrowserPane(QWidget):
         self.btn_save_chapter.setEnabled(not self._ch_export_busy)
         self.btn_snip.setEnabled(True)
         self.btn_snap.setEnabled(True)
-        if isinstance(view, QWebEngineView) and self._kanfan_visible:
+        if isinstance(view, WEB_VIEWS) and self._kanfan_visible:
             view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(true);")
 
-        if return_to_start and isinstance(view, QWebEngineView) and self.tabs.indexOf(view) >= 0 and view.url().toString() == url:
+        if return_to_start and isinstance(view, WEB_VIEWS) and self.tabs.indexOf(view) >= 0 and view.url().toString() == url:
             js_back = (
                 f"(function(){{"
                 f"var el=window.__csScroller||document.scrollingElement||document.documentElement||document.body;"
@@ -2412,12 +2653,12 @@ class BrowserPane(QWidget):
             return
         content_rect = QRect(w.mapTo(self.tabs, QPoint(0, 0)), w.size())
 
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             # 快速向网页读取漫画主栏列宽参考（超时自动回退纯视觉检测）
             done = {"fired": False}
 
             def _launch(col_hint_phys=None):
-                if done["fired"]:
+                if done["fired"] or self._workspace_closed or sip.isdeleted(w) or self.tabs.currentWidget() is not w:
                     return
                 done["fired"] = True
 
@@ -2462,7 +2703,7 @@ class BrowserPane(QWidget):
             self._slice_local_comic_tab(w)
             return
 
-        if not isinstance(w, QWebEngineView):
+        if not isinstance(w, WEB_VIEWS):
             QMessageBox.information(self, "提示", "请先打开要抓取的漫画网页或本地漫画标签页")
             return
 
@@ -2482,6 +2723,7 @@ class BrowserPane(QWidget):
                     self._scroll_opts["max_screens"])
         self._scroll_mode = "slice"
         self._scroll_view = w
+        self._slice_has_missing_images = False
         self._scroll_active = True
         self._scroll_frames = []
         self._scroll_deltas = []
@@ -2546,9 +2788,10 @@ class BrowserPane(QWidget):
 
     def _inspect_scroll_capture(self, view):
         attr = QWebEngineSettings.WebAttribute.ShowScrollBars
-        settings = view.page().settings()
-        self._scroll_bars_were_visible = settings.testAttribute(attr)
-        settings.setAttribute(attr, False)
+        if isinstance(view, QWebEngineView):
+            settings = view.page().settings()
+            self._scroll_bars_were_visible = settings.testAttribute(attr)
+            settings.setAttribute(attr, False)
         view.page().runJavaScript(f"({_JS_CAPTURE_SCROLLBARS})(true);")
         cache = self._scroll_cache_dir
 
@@ -2637,6 +2880,8 @@ class BrowserPane(QWidget):
             self._scroll_capture_details["screens_with_pending_images"] += 1
             LOGGER.warning("Scroll captured with pending images; frame=%d pending=%d",
                            len(self._scroll_frames) + 1, pending)
+        elif pending and self._scroll_mode == "slice":
+            self._slice_has_missing_images = True
         self._scroll_img_wait_ms = 0
         frame_bottom = info.get("captureBottom") if isinstance(info, dict) else None
         self._capture_current_frame(frame_bottom)
@@ -2746,9 +2991,10 @@ class BrowserPane(QWidget):
         self.btn_save_chapter.setEnabled(not self._ch_export_busy)
         self.btn_snip.setEnabled(True)
         self.btn_snap.setEnabled(True)
-        if isinstance(view, QWebEngineView):
-            view.page().settings().setAttribute(QWebEngineSettings.WebAttribute.ShowScrollBars,
-                                                self._scroll_bars_were_visible)
+        if isinstance(view, WEB_VIEWS):
+            if isinstance(view, QWebEngineView):
+                view.page().settings().setAttribute(QWebEngineSettings.WebAttribute.ShowScrollBars,
+                                                    self._scroll_bars_were_visible)
             view.page().runJavaScript(f"({_JS_CAPTURE_SCROLLBARS})(false);")
             if self._kanfan_visible and mode != "export_translated":
                 view.page().runJavaScript(f"({_JS_KANFAN_SET_VISIBLE})(true);")
@@ -2762,7 +3008,7 @@ class BrowserPane(QWidget):
         self._scroll_deltas = []
 
         if is_export:
-            if isinstance(view, QWebEngineView):
+            if isinstance(view, WEB_VIEWS):
                 view.setZoomFactor(self._scroll_original_zoom)
             details = self._scroll_capture_details
             details.update(frames=len(frames), reason="cancelled" if cancelled else reason)
@@ -2779,8 +3025,8 @@ class BrowserPane(QWidget):
             self.status_message.emit("已取消自动滚屏抓取" if cancelled else "滚屏没有抓到画面，请查看日志。")
             return
 
-        title = view.title() if isinstance(view, QWebEngineView) else ""
-        url = view.url().toString() if isinstance(view, QWebEngineView) else ""
+        title = view.title() if isinstance(view, WEB_VIEWS) else ""
+        url = view.url().toString() if isinstance(view, WEB_VIEWS) else ""
 
         if is_export:
             exp_mode = "scroll_translated" if mode == "export_translated" else "scroll_capture"
@@ -2803,7 +3049,7 @@ class BrowserPane(QWidget):
                 try:
                     self._apply_scroll_slices(
                         stitched, sens, title,
-                        auto_import=bool(self._scroll_opts.get("auto_import"))
+                        auto_import=bool(self._scroll_opts.get("auto_import")) and not self._slice_has_missing_images
                         and reason in ("page_bottom", "manual_stop", "screen_limit"),
                     )
                 finally:
@@ -2908,7 +3154,7 @@ class BrowserPane(QWidget):
             )
             return
 
-        if not isinstance(w, QWebEngineView):
+        if not isinstance(w, WEB_VIEWS):
             QMessageBox.information(self, "提示", "请先打开要保存的漫画网页或本地漫画标签页")
             return
 
@@ -2931,7 +3177,7 @@ class BrowserPane(QWidget):
                     ((i.dataset.src || i.dataset.original || i.dataset.lazySrc) &&
                      i.getAttribute("src") !== (i.dataset.src || i.dataset.original || i.dataset.lazySrc)
                      && i.naturalWidth < 380));
-                return { count: candidates.length, pending };
+                return { count: candidates.length, pending, urls:candidates.map(i=>i.currentSrc || i.src) };
             })();
         """, lambda result: self._save_inspected_chapter(w, page_url, result))
 
@@ -2947,6 +3193,11 @@ class BrowserPane(QWidget):
             self._start_scroll_save_chapter(w)
             return
         tmp_dir = tempfile.mkdtemp(prefix="cs_ch_save_")
+        if isinstance(w, ChromeView):
+            self._launch_chapter_export_worker(
+                mode="chrome_images", payload=(self.chrome.pipe, w.session, w._main_frame, result["urls"]),
+                chapter_title=w.title(), source_url=page_url.toString(), cleanup_dir=tmp_dir, fallback_view=w)
+            return
         tmp_html = os.path.join(tmp_dir, "chapter.html")
         self._ch_export_busy = True
         self.btn_save_chapter.setEnabled(False)
@@ -2974,16 +3225,21 @@ class BrowserPane(QWidget):
             self._start_scroll_save_chapter(w, keep_translation=False)
 
     def _on_profile_download_requested(self, dl):
+        if not dl.isSavePageDownload():
+            path, _ = QFileDialog.getSaveFileName(self, "保存下载文件", Path(dl.suggestedFileName()).name)
+            if path:
+                dest = Path(path)
+                dl.setDownloadDirectory(str(dest.parent))
+                dl.setDownloadFileName(dest.name)
+                self._active_downloads.add(dl)
+                dl.isFinishedChanged.connect(lambda: self._active_downloads.discard(dl) if dl.isFinished() else None)
+                dl.accept()
+            else:
+                dl.cancel()
+            return
         ctx = self._ch_save_ctx
         if not ctx or ctx.get("handled"):
             return
-        try:
-            is_save = dl.isSavePageDownload()
-        except Exception:
-            is_save = False
-        if not is_save:
-            return
-
         ctx["dl"] = dl
 
         def _on_done():
@@ -3031,7 +3287,7 @@ class BrowserPane(QWidget):
         self._start_scroll_save_chapter(ctx["view"], keep_translation=False)
 
     def _start_scroll_save_chapter(self, view, keep_translation=False):
-        if not isinstance(view, QWebEngineView) or self.tabs.indexOf(view) < 0:
+        if not isinstance(view, WEB_VIEWS) or self.tabs.indexOf(view) < 0:
             self._reset_chapter_export_ui()
             return
         try:
@@ -3102,7 +3358,7 @@ class BrowserPane(QWidget):
         self._ch_export_worker = worker
         worker.finished_ok.connect(self._on_chapter_export_done)
         worker.need_scroll_fallback.connect(
-            lambda reason, v=fallback_view: self._on_chapter_export_fallback(reason, v)
+            lambda reason, v=fallback_view, u=source_url: self._on_chapter_export_fallback(reason, v, u)
         )
         worker.failed.connect(self._on_chapter_export_failed)
         worker.start()
@@ -3112,10 +3368,11 @@ class BrowserPane(QWidget):
         self.btn_save_chapter.setText("💾 存整话")
         self.btn_save_chapter.setEnabled(not self._scroll_active and not self._kf_chap_active)
 
-    def _on_chapter_export_fallback(self, reason, view):
+    def _on_chapter_export_fallback(self, reason, view, source_url):
         self._reset_chapter_export_ui()
         self.status_message.emit(f"⚡ {reason}")
-        if isinstance(view, QWebEngineView) and self.tabs.indexOf(view) >= 0:
+        if (isinstance(view, WEB_VIEWS) and not sip.isdeleted(view) and self.tabs.indexOf(view) >= 0
+                and view.url().toString() == source_url):
             self._start_scroll_save_chapter(view, keep_translation=False)
 
     def _on_chapter_export_done(self, res):
@@ -3124,6 +3381,7 @@ class BrowserPane(QWidget):
         raw_cnt = res.get("raw_count", 0)
         sheet_cnt = res.get("sheet_count", 0)
         mode_map = {
+            "chrome_images": "Chrome 原图",
             "complete_html": "极速无损原图",
             "local_images": "本地原图整理",
             "scroll_capture": "滚屏无缝长图",
@@ -3187,6 +3445,9 @@ class BrowserPane(QWidget):
         return False
 
     def has_running_task(self):
+        if (self._scroll_active or self._ch_export_busy or self._kf_chap_active or self._kanfan_busy
+                or self._active_downloads or (self.chrome and self.chrome.downloads)):
+            return True
         return any(worker is not None and worker.isRunning() for worker in (
             self._ch_export_worker, self._kanfan_worker, self._kf_chap_batch_worker,
         ))
@@ -3205,7 +3466,7 @@ class BrowserPane(QWidget):
 
     def _on_tab_changed(self, idx):
         w = self.tabs.widget(idx)
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             self.url_edit.setText(w.url().toString())
             self.lbl_zoom.setText(f"{int(round(w.zoomFactor() * 100))}%")
         elif isinstance(w, _LocalComicTab):
@@ -3220,9 +3481,7 @@ class BrowserPane(QWidget):
             self._finish_auto_scroll(cancelled=True)
         if w is self._kf_chap_view:
             self.stop_kanfan_chapter(return_to_start=False, finished=False)
-        self.tabs.removeTab(idx)
-        if w:
-            w.deleteLater()
+        self._dispose_tab(idx)
 
     def _navigate_from_bar(self):
         raw = self.url_edit.text().strip()
@@ -3234,22 +3493,30 @@ class BrowserPane(QWidget):
 
     def _go_back(self):
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             w.back()
 
     def _go_fwd(self):
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             w.forward()
 
     def _reload(self):
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             w.reload()
+        elif isinstance(w, _LocalComicTab):
+            current = self.tabs.currentIndex()
+            record = w.snapshot_position(self.project_dir)
+            files = list(w.image_paths)
+            self._dispose_tab(current)
+            tab = self._add_local_files(files)
+            self.tabs.tabBar().moveTab(self.tabs.indexOf(tab), current)
+            tab.restore_position(record)
 
     def _adjust_zoom(self, delta):
         w = self.tabs.currentWidget()
-        if isinstance(w, QWebEngineView):
+        if isinstance(w, WEB_VIEWS):
             zf = max(0.3, min(2.5, w.zoomFactor() + delta))
             w.setZoomFactor(zf)
             self.lbl_zoom.setText(f"{int(round(zf * 100))}%")
