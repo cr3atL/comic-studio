@@ -220,7 +220,8 @@ def safe_white_margin_crop(bgr: np.ndarray) -> tuple[np.ndarray, dict]:
     return out, info
 
 
-def clean_comic_panel_file(image_path: str, output_path: str = None, ocr: LocalComicOCR = None) -> dict:
+def clean_comic_panel_file(image_path: str, output_path: str = None, ocr: LocalComicOCR = None,
+                          *, write_unchanged: bool = True) -> dict:
     """对单张分镜图片执行 V2 零误伤清气泡 + 去纯白边，返回尺寸与气泡清理统计。"""
     if not image_path or not os.path.isfile(image_path):
         raise FileNotFoundError(f"图片不存在: {image_path}")
@@ -236,12 +237,12 @@ def clean_comic_panel_file(image_path: str, output_path: str = None, ocr: LocalC
     final_img, cinfo = safe_white_margin_crop(cleaned_full)
 
     dst = output_path or image_path
-    ext = os.path.splitext(dst)[1].lower() or ".png"
-    ok, buf = cv2.imencode(ext if ext in (".png", ".jpg", ".jpeg", ".webp") else ".png", final_img)
-    if not ok:
-        raise RuntimeError(f"图片编码保存失败: {dst}")
     changed = not np.array_equal(bgr, final_img)
-    if output_path is not None or changed:
+    if changed or (output_path is not None and write_unchanged):
+        ext = os.path.splitext(dst)[1].lower() or ".png"
+        ok, buf = cv2.imencode(ext if ext in (".png", ".jpg", ".jpeg", ".webp") else ".png", final_img)
+        if not ok:
+            raise RuntimeError(f"图片编码保存失败: {dst}")
         with tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(dst)), delete=False) as temp:
             stage = temp.name
             try:

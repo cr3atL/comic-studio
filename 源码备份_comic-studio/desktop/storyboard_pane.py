@@ -56,7 +56,12 @@ from engines.desensitize import desensitize_image_file
 from engines.auto_cleaner import clean_comic_panel_file
 from engines.local_ocr import LocalComicOCR
 from engines.project_store import create_project, list_projects, make_blank_panel
-from engines.project_history import HISTORY_KEY, ProjectHistory
+from engines.project_history import CLEANUP_LABEL, HISTORY_KEY, ProjectHistory
+
+
+def _image_revision(panel):
+    stat = os.stat(panel["image_path"])
+    return [panel.get("image_rel") or panel["image_path"], stat.st_size, stat.st_mtime_ns]
 
 KEYFRAME_ITEMS = [
     ("default", "点击选择"),
@@ -1476,6 +1481,7 @@ class StoryboardPane(QWidget):
         panel["width"] = pixmap.width()
         panel["height"] = pixmap.height()
         panel["backup_rel"] = None
+        panel.pop("cleanup_revision", None)
         panel["upscaled"] = False
         panel["ver"] = int(time.time() * 1000)
 
@@ -1547,6 +1553,7 @@ class StoryboardPane(QWidget):
                     width=w, height=h, backup_rel=None, upscaled=False,
                     ver=int(time.time() * 1000),
                 )
+                target.pop("cleanup_revision", None)
                 if first_new_id is None:
                     first_new_id = target["id"]
                 cursor += 1
@@ -1612,22 +1619,32 @@ class StoryboardPane(QWidget):
         folder.mkdir(parents=True, exist_ok=True)
         return folder / f"edit_{uuid.uuid4().hex}{suffix}"
 
-    def _apply_image_versions(self, versions, label):
+    def _panel_with_version(self, panel, path, upscaled):
+        updated = dict(panel)
+        with Image.open(path) as im:
+            width, height = im.size
+        self._backup_image(updated)
+        pdir = self._proj_dir(self.project["id"])
+        updated.update(image_path=str(path), image_rel=path.relative_to(pdir).as_posix(),
+                       width=width, height=height, upscaled=upscaled, ver=time.time_ns() // 1000000)
+        return updated
+
+    def _apply_image_versions(self, versions, label, *, restore_original=False):
         """Publish the new references and their undo entry in the same project write."""
         original = self.project
-        pdir = self._proj_dir(original["id"])
         panels = []
         try:
             for panel in original["panels"]:
                 version = versions.get(panel["id"])
                 if version:
                     path, upscaled = version
-                    panel = dict(panel)
-                    self._backup_image(panel)
-                    with Image.open(path) as im:
-                        width, height = im.size
-                    panel.update(image_path=str(path), image_rel=path.relative_to(pdir).as_posix(),
-                                 width=width, height=height, upscaled=upscaled, ver=time.time_ns() // 1000000)
+                    checked = panel.get("cleanup_revision")
+                    inherit = not restore_original and checked and checked == _image_revision(panel)
+                    panel = self._panel_with_version(panel, path, upscaled)
+                    if inherit:
+                        panel["cleanup_revision"] = _image_revision(panel)
+                    else:
+                        panel.pop("cleanup_revision", None)
                 panels.append(panel)
             self.project = {**original, "panels": panels}
             self._save_project(label)
@@ -1682,9 +1699,6 @@ class StoryboardPane(QWidget):
             total = len(targets)
             prog(label)
             prog_num(0, total)
-            is_filter = operation == "image-desensitize"
-            ocr = None if model or is_filter else LocalComicOCR()
-            bubbles = trimmed = 0
             folder.mkdir(parents=True, exist_ok=True)
             try:
                 for i, panel in enumerate(targets, 1):
@@ -1693,16 +1707,9 @@ class StoryboardPane(QWidget):
                     versions[panel["id"]] = (path, True if model else panel.get("upscaled", False))
                     if model:
                         run_upscale(panel["image_path"], str(path), model_name=model, scale=scale)
-                    elif is_filter:
+                    else:
                         result = desensitize_image_file(panel["image_path"], str(path))
                         if not result["modified"]:
-                            path.unlink(missing_ok=True)
-                            versions.pop(panel["id"])
-                    else:
-                        result = clean_comic_panel_file(panel["image_path"], output_path=str(path), ocr=ocr)
-                        bubbles += result["bubbles_cleared"]
-                        trimmed += int(result["trimmed"])
-                        if not result["changed"]:
                             path.unlink(missing_ok=True)
                             versions.pop(panel["id"])
                     prog_num(i, total)
@@ -1710,9 +1717,7 @@ class StoryboardPane(QWidget):
                 for path, _ in versions.values():
                     path.unlink(missing_ok=True)
                 raise
-            if model or is_filter:
-                return f"{label}完成，修改 {len(versions)} 张"
-            return f"清理完成，清空 {bubbles} 处气泡，{trimmed} 张裁去白边"
+            return f"{label}完成，修改 {len(versions)} 张"
 
         def apply():
             if versions:
@@ -1781,22 +1786,130 @@ class StoryboardPane(QWidget):
         self._run_image_edits(targets, "批量处理血色", "image-desensitize")
 
     def _batch_auto_clean(self):
-        all_imgs = [p for p in self.project["panels"] if p.get("image_path") and os.path.isfile(p["image_path"])]
-        if not all_imgs:
+        if self.has_running_task() or not self.project:
+            return
+        images = [(i, p) for i, p in enumerate(self.project["panels"])
+                  if os.path.isfile(p.get("image_path") or "")]
+        if not images:
             QMessageBox.information(self, "提示", "当前项目还没有可处理的分镜图片")
             return
 
+        targets, recovered = [], {}
+        try:
+            legacy = self._history.legacy_cleanup_versions(self._proj_dir(self.project["id"])) if any(
+                "cleanup_revision" not in p for _, p in images) else {}
+            for i, panel in images:
+                revision = _image_revision(panel)
+                if panel.get("cleanup_revision") == revision:
+                    continue
+                if ("cleanup_revision" not in panel and revision[0] in legacy
+                        and revision[2] // 1_000_000 <= legacy[revision[0]]):
+                    recovered[i] = {**panel, "cleanup_revision": revision}
+                else:
+                    targets.append((i, revision))
+        except (OSError, ValueError, KeyError, TypeError, zlib.error) as exc:
+            QMessageBox.warning(self, "读取分镜清理记录失败", str(exc))
+            return
+
+        skipped = len(images) - len(targets)
+        if not targets:
+            if recovered:
+                self._run_auto_clean(targets, recovered, skipped)
+            else:
+                self.status_message.emit(f"全部 {skipped} 张分镜图均已检查，无需重复清理")
+            return
+
+        skip_text = f"已跳过 {skipped} 张已检查的分镜图。\n" if skipped else ""
         ans = QMessageBox.question(
             self,
             "去白边清气泡",
-            f"清理当前工程的 {len(all_imgs)} 张分镜图？\n\n"
+            f"清理 {len(targets)} 张待处理的分镜图？\n{skip_text}\n"
             "会清空白底气泡里的文字，裁去纯白画框边缘及底部被白带隔开的独立小字。\n"
             "原图会保留，可用撤销或点「原」恢复。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
-        self._run_image_edits(all_imgs, "清气泡与裁白边", "image-cleanup")
+        self._run_auto_clean(targets, recovered, skipped)
+
+    def _run_auto_clean(self, targets, recovered, skipped):
+        # The worker owns each candidate until its atomic project write succeeds.
+        # All checkpoints use the pre-batch history baseline, yielding one undo step.
+        project = self.project
+        history = self._history
+        selected = self.selected_panel_id
+        saved_history = None
+        failures = []
+
+        def checkpoint(updates):
+            nonlocal project, saved_history
+            panels = project["panels"].copy()
+            for index, updated in updates.items():
+                panels[index] = updated
+            candidate = {**project, "panels": panels}
+            steps, cursor = history.appended(history.change(candidate, selected, CLEANUP_LABEL))
+            self._write_state(candidate, steps, cursor)
+            project, saved_history = candidate, (steps, cursor)
+
+        def task(prog, prog_num, row_upd):
+            if recovered:
+                checkpoint(recovered)
+            if not targets:
+                return f"全部 {skipped} 张分镜图均已检查，无需重复清理"
+            ocr = LocalComicOCR()
+            total = len(targets)
+            bubbles = trimmed = 0
+            prog_num(0, total)
+            for n, (index, revision) in enumerate(targets, 1):
+                panel = project["panels"][index]
+                prog(f"{CLEANUP_LABEL}（{n}/{total}）")
+                path = self._image_version_path(".png")
+                try:
+                    result = clean_comic_panel_file(panel["image_path"], output_path=str(path),
+                                                    ocr=ocr, write_unchanged=False)
+                    if _image_revision(panel) != revision:
+                        raise ValueError("处理期间源图片已更改")
+                    if result["changed"]:
+                        updated = self._panel_with_version(panel, path, panel.get("upscaled", False))
+                        updated["cleanup_revision"] = _image_revision(updated)
+                    else:
+                        updated = {**panel, "cleanup_revision": revision}
+                except Exception as exc:
+                    path.unlink(missing_ok=True)
+                    LOGGER.exception("Panel cleanup failed; project=%s row=%s", project["id"], panel["id"])
+                    failures.append(f"第 {index + 1} 行：{exc}")
+                else:
+                    try:
+                        checkpoint({index: updated})
+                    except Exception:
+                        path.unlink(missing_ok=True)
+                        raise
+                    bubbles += result["bubbles_cleared"]
+                    trimmed += int(result["trimmed"])
+                prog_num(n, total)
+            msg = f"已检查 {total - len(failures)} 张，清空 {bubbles} 处气泡，{trimmed} 张裁去白边"
+            if skipped:
+                msg += f"，跳过 {skipped} 张"
+            if failures:
+                msg += f"，失败 {len(failures)} 张"
+            return msg
+
+        def adopt_checkpoints():
+            if saved_history is not None:
+                self.project = project
+                history.steps, history.cursor = saved_history
+                history.reset_baseline(project, selected)
+                self._update_history_actions()
+                self._rebuild_rows()
+
+        def finish():
+            adopt_checkpoints()
+            if failures:
+                QMessageBox.warning(self, "部分分镜清理失败",
+                                    f"{failures[0]}\n共 {len(failures)} 张失败，可再次点击清理重试。")
+
+        self._run_bg("image-cleanup", task, on_done=finish, on_failed=adopt_checkpoints,
+                     modifies_project=False)
 
     def _revert_row(self, pid):
         _, panel = self._find_panel(pid)
@@ -1808,7 +1921,7 @@ class StoryboardPane(QWidget):
             path = self._image_version_path(Path(bp).suffix)
             try:
                 shutil.copy2(bp, path)
-                if self._apply_image_versions({pid: (path, False)}, "还原原图"):
+                if self._apply_image_versions({pid: (path, False)}, "还原原图", restore_original=True):
                     self.status_message.emit("已还原为原始截图")
             except OSError as exc:
                 path.unlink(missing_ok=True)
@@ -1827,6 +1940,7 @@ class StoryboardPane(QWidget):
             panel.pop(key,None)
         panel["image_path"] = None
         panel["image_rel"] = None
+        panel.pop("cleanup_revision", None)
         panel["width"] = panel["height"] = 0
         if pid in self.row_widgets:
             self.row_widgets[pid].refresh_thumb()
@@ -2713,7 +2827,7 @@ class StoryboardPane(QWidget):
 
         self._run_bg("mp4-export", task, modifies_project=False)
 
-    def _run_bg(self, operation, fn, on_done=None, modifies_project=True):
+    def _run_bg(self, operation, fn, on_done=None, modifies_project=True, *, on_failed=None):
         if self.has_running_task():
             QMessageBox.information(self, "提示", "已有后台任务正在运行，请稍候完成")
             return
@@ -2744,6 +2858,8 @@ class StoryboardPane(QWidget):
 
         def _on_fail(err):
             self.prog_wrap.hide()
+            if on_failed:
+                on_failed()
             if modifies_project:
                 self.flush_pending_save()
             QMessageBox.critical(self, "执行失败", err)
