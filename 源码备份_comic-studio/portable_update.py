@@ -19,8 +19,10 @@ import uuid
 import zipfile
 
 
+# Installed launchers pin this identifier in signed manifests and first-run receipts.
 REPO = "cr3atL/comic-studio-v10"
-API = "https://api.github.com/repos/" + REPO
+GITHUB_REPO = "cr3atL/comic-studio"
+API = "https://api.github.com/repos/" + GITHUB_REPO
 APP = "ComicStudioApp.exe"
 LAUNCHER = "漫创工坊.exe"
 STATE = ".comicstudio-update"
