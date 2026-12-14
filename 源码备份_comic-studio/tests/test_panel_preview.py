@@ -8,8 +8,8 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image, ImageDraw
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QTimer
+from PyQt6.QtGui import QKeySequence, QShortcut, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton
 
@@ -156,3 +156,120 @@ class PanelPreviewTests(unittest.TestCase):
         self.assertEqual(self.board._find_panel(self.third)[1]["image_rel"], "images/第三镜.png")
         self.board.redo_action.trigger()
         self.assertEqual(self.board._find_panel(self.third)[1]["image_rel"], panel["image_rel"])
+
+    def drag(self, dialog, start, end):
+        canvas = dialog.view.viewport()
+        QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=start)
+        QTest.mouseMove(canvas, end)
+        QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=end)
+
+    def test_reverse_drag_at_zoom_replaces_only_previewed_frame_and_undo_restores_it(self):
+        old = self.third_file.read_bytes()
+        self.board.row_widgets[self.third].txt_script.setPlainText("原文")
+
+        def check(dialog):
+            dialog.next.click()
+            dialog.view.actual_size()
+            dialog.view.adjust_zoom(2)
+            dialog.snip.click()
+            QTest.qWait(20)
+            view = dialog.view
+            self.drag(dialog, view.mapFromScene(570., 760.), view.mapFromScene(430., 640.))
+            self.assertEqual(view.selection, QRect(430, 640, 140, 120))
+            dialog.replace.click()
+            self.assertFalse(view.snipping)
+            self.assertEqual(view.image.pixmap().size(), QRect(0, 0, 140, 120).size())
+            self.assertTrue(dialog.compare.isEnabled())
+            self.assertIn("分镜 3", dialog.status.text())
+            dialog.compare.click()
+            self.assertEqual(view.image.pixmap().width(), 1000)
+
+        self.run_modal(PanelPreviewDialog, self.board.row_widgets[self.first].lbl_thumb.click, check)
+        doc = json.loads(self.project_file.read_text(encoding="utf-8"))
+        row = doc["panels"][2]
+        self.assertEqual(doc["panels"][0]["image_rel"], "images/第一镜.png")
+        self.assertEqual(row["text"], "原文")
+        self.assertEqual((self.directory / row["backup_rel"]).read_bytes(), old)
+        self.assertEqual(self.third_file.read_bytes(), old)
+        with Image.open(self.directory / row["image_rel"]) as saved, Image.open(self.third_file) as source:
+            self.assertEqual(saved.convert("RGB").tobytes(), source.crop((430, 640, 570, 760)).tobytes())
+        self.board.undo_action.trigger()
+        self.assertEqual(self.board._find_panel(self.third)[1]["image_rel"], "images/第三镜.png")
+        self.board.redo_action.trigger()
+        self.assertEqual(self.board._find_panel(self.third)[1]["image_rel"], row["image_rel"])
+
+    def test_insert_from_original_clips_margins_and_does_not_overwrite_next_row(self):
+        old_ids = [r["id"] for r in self.board.project["panels"]]
+        def check(dialog):
+            dialog.compare.click()
+            dialog.snip.click()
+            QTest.qWait(30)
+            self.drag(dialog, QPoint(2, 2), dialog.view.viewport().rect().bottomRight())
+            self.assertEqual(dialog.view.selection, QRect(0, 0, 1000, 1400))
+            dialog.insert.click()
+            self.assertIn("分镜 2", dialog.status.text())
+            self.assertEqual(dialog.view.image.pixmap().toImage().pixelColor(500, 700).name(), "#f6e4cf")
+            dialog.next.click()
+            self.assertIn("分镜 4", dialog.status.text())
+        self.run_modal(PanelPreviewDialog, self.board.row_widgets[self.first].lbl_thumb.click, check)
+        doc = json.loads(self.project_file.read_text(encoding="utf-8"))
+        rows = doc["panels"]
+        self.assertEqual([r["id"] for r in rows if r["id"] in old_ids], old_ids)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(self.board.selected_panel_id, rows[1]["id"])
+        self.assertEqual(rows[0]["image_rel"], "images/第一镜.png")
+        self.board.undo_action.trigger()
+        self.assertEqual([r["id"] for r in self.board.project["panels"]], old_ids)
+        self.board.redo_action.trigger()
+        self.assertEqual(self.board.project["panels"][1]["id"], rows[1]["id"])
+
+    def test_cancel_and_copy_keep_project_unchanged_and_do_not_trigger_browser(self):
+        before = self.project_file.read_bytes()
+        external = QShortcut(QKeySequence("F2"), self.board)
+        external.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        captured = []
+        external.activated.connect(lambda: captured.append(True))
+        def check(dialog):
+            view = dialog.view
+            view.setFocus()
+            QTest.keyClick(view, Qt.Key.Key_F2)
+            self.assertTrue(view.snipping)
+            self.assertFalse(dialog.replace.isEnabled())
+            self.drag(dialog, QPoint(3, 4), QPoint(4, 6))
+            self.assertFalse(dialog.copy.isEnabled())
+            QTest.keyClick(view, Qt.Key.Key_Escape)
+            self.assertTrue(dialog.isVisible())
+            self.assertFalse(view.snipping)
+            dialog.snip.click()
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.RightButton)
+            self.assertFalse(view.snipping)
+            dialog.snip.click()
+            center = view.viewport().rect().center()
+            self.drag(dialog, center - QPoint(60, 50), center + QPoint(60, 50))
+            area = view.selection
+            with patch("desktop.panel_preview.QApplication") as qt:
+                dialog.copy.click()
+                pix = qt.clipboard.return_value.setPixmap.call_args.args[0]
+            self.assertEqual(pix.size(), area.size())
+            self.assertEqual(pix.toImage().pixelColor(pix.rect().center()).name(), "#000000")
+            self.assertFalse(view.snipping)
+        self.run_modal(PanelPreviewDialog, self.board.row_widgets[self.first].lbl_thumb.click, check)
+        self.assertFalse(captured)
+        self.assertEqual(self.project_file.read_bytes(), before)
+
+    def test_save_error_keeps_selection_and_previous_image(self):
+        before = self.project_file.read_bytes()
+        def check(dialog):
+            dialog.snip.click()
+            center = dialog.view.viewport().rect().center()
+            self.drag(dialog, center - QPoint(60, 50), center + QPoint(60, 50))
+            with patch.object(self.board, "_write_state", side_effect=OSError("disk full")), \
+                    patch("desktop.storyboard_pane.QMessageBox.critical") as error:
+                dialog.replace.click()
+                error.assert_called_once()
+            self.assertTrue(dialog.view.snipping)
+            self.assertTrue(dialog.replace.isEnabled())
+        self.run_modal(PanelPreviewDialog, self.board.row_widgets[self.first].lbl_thumb.click, check)
+        self.assertEqual(self.project_file.read_bytes(), before)
+        self.assertFalse(list((self.directory / "images").glob("edit_*.png")))
+        self.assertEqual(self.board._find_panel(self.first)[1]["image_rel"], "images/第一镜.png")

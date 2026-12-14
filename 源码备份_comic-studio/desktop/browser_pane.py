@@ -833,22 +833,51 @@ def _freeze_tabs(tabs):
     return frame, page, area
 
 
-class SnipOverlay(QWidget):
-    """覆盖在左侧浏览区上的零闪烁高清框选截图蒙版（冻结帧，丝滑 60fps 拖拽）"""
-
+class _CaptureOverlay(QWidget):
     captured = pyqtSignal(QPixmap)
     cancelled = pyqtSignal()
 
     def __init__(self, target_widget):
         super().__init__(target_widget)
         self.target_widget = target_widget
-        self.setCursor(Qt.CursorShape.CrossCursor)
+        self._return_focus = None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.hide()
+
+    def _show_capture(self):
+        self._return_focus = QApplication.focusWidget()
+        self.show()
+        self.raise_()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def dismiss(self):
+        # Hiding the focused overlay triggers Qt's Tab traversal. WebEngine then
+        # focuses an HTML control (often the chapter footer) and scrolls to it.
+        previous, self._return_focus = self._return_focus, None
+        if self.hasFocus():
+            if (previous is not None and previous is not self and not sip.isdeleted(previous)
+                    and previous.isVisible() and previous.isEnabled() and previous.window() is self.window()):
+                previous.setFocus(Qt.FocusReason.OtherFocusReason)
+            if self.hasFocus():
+                self.clearFocus()
+        self.hide()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.dismiss()
+            self.cancelled.emit()
+
+
+class SnipOverlay(_CaptureOverlay):
+    """覆盖在左侧浏览区上的零闪烁高清框选截图蒙版（冻结帧，丝滑 60fps 拖拽）"""
+
+    def __init__(self, target_widget):
+        super().__init__(target_widget)
+        self.setCursor(Qt.CursorShape.CrossCursor)
         self.frozen_pixmap = QPixmap()
         self.origin = QPoint()
         self.current = QPoint()
         self.dragging = False
-        self.hide()
 
     def activate(self):
         # 激活瞬间冻结当前浏览器画面，拖拽时完全零卡顿、零重绘闪烁
@@ -857,9 +886,7 @@ class SnipOverlay(QWidget):
         self.origin = QPoint()
         self.current = QPoint()
         self.dragging = False
-        self.show()
-        self.raise_()
-        self.setFocus()
+        self._show_capture()
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -894,7 +921,7 @@ class SnipOverlay(QWidget):
             self.current = self.origin
             self.update()
         elif event.button() == Qt.MouseButton.RightButton:
-            self.hide()
+            self.dismiss()
             self.cancelled.emit()
 
     def mouseMoveEvent(self, event):
@@ -907,7 +934,7 @@ class SnipOverlay(QWidget):
             self.dragging = False
             self.current = event.position().toPoint()
             r = QRect(self.origin, self.current).normalized()
-            self.hide()
+            self.dismiss()
             if r.width() >= 12 and r.height() >= 12 and not self.frozen_pixmap.isNull():
                 source = self.frozen_pixmap
                 if self.page_frame is not None and self.page_area.contains(r):
@@ -928,13 +955,8 @@ class SnipOverlay(QWidget):
             else:
                 self.cancelled.emit()
 
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
-            self.hide()
-            self.cancelled.emit()
 
-
-class SmartSnapOverlay(QWidget):
+class SmartSnapOverlay(_CaptureOverlay):
     """
     🎯 F3 智能吸格点截蒙版：
     - 激活瞬间冻结当前浏览器画面并自动识别当前屏幕内所有漫画分镜格（~0.1s）
@@ -943,15 +965,10 @@ class SmartSnapOverlay(QWidget):
     - 按住 Shift + 点击可连拍当前屏多格不退出；右键 / ESC 退出
     """
 
-    captured = pyqtSignal(QPixmap)
-    cancelled = pyqtSignal()
-
     def __init__(self, target_widget):
         super().__init__(target_widget)
-        self.target_widget = target_widget
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.frozen_pixmap = QPixmap()
         self.dpr = 1.0
         self.boxes_phys = []       # 检测到的所有分镜格（物理像素坐标）
@@ -961,7 +978,6 @@ class SmartSnapOverlay(QWidget):
         self.cur_pos = QPoint()
         self.mouse_down = False
         self.custom_dragging = False
-        self.hide()
 
     def activate(self, content_rect_logical=None, col_hint_phys=None):
         """
@@ -999,9 +1015,7 @@ class SmartSnapOverlay(QWidget):
         self.cur_pos = local_mouse
         self._update_hover(local_mouse)
 
-        self.show()
-        self.raise_()
-        self.setFocus()
+        self._show_capture()
         self.update()
 
     def _phys_to_logical_rect(self, b):
@@ -1099,7 +1113,7 @@ class SmartSnapOverlay(QWidget):
             self._update_hover(self.cur_pos)
             self.update()
         elif event.button() == Qt.MouseButton.RightButton:
-            self.hide()
+            self.dismiss()
             self.cancelled.emit()
 
     def mouseMoveEvent(self, event):
@@ -1141,19 +1155,14 @@ class SmartSnapOverlay(QWidget):
             pix = self.frozen_pixmap.copy(src_r)
             pix.setDevicePixelRatio(1.0)
             if not keep_open:
-                self.hide()
+                self.dismiss()
             else:
                 if snapped_box is not None:
                     self.captured_boxes.append(snapped_box)
                 self.update()
             self.captured.emit(pix)
         elif not keep_open:
-            self.hide()
-            self.cancelled.emit()
-
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape:
-            self.hide()
+            self.dismiss()
             self.cancelled.emit()
 
 
@@ -2699,7 +2708,9 @@ class BrowserPane(QWidget):
     def start_snip(self):
         if self.tabs.count() == 0 or self._scroll_active or self._chapter_preload or self._kf_chap_active:
             return
-        self.snap_overlay.hide()
+        if self.snip_overlay.isVisible():
+            return
+        self.snap_overlay.dismiss()
         w = self.tabs.currentWidget()
         self._with_clean_raw_page(w, self.snip_overlay.activate)
 
@@ -2707,7 +2718,9 @@ class BrowserPane(QWidget):
     def start_smart_snap(self):
         if self.tabs.count() == 0 or self._scroll_active or self._chapter_preload or self._kf_chap_active:
             return
-        self.snip_overlay.hide()
+        if self.snap_overlay.isVisible():
+            return
+        self.snip_overlay.dismiss()
         w = self.tabs.currentWidget()
         if w is None:
             return
@@ -3677,10 +3690,10 @@ class BrowserPane(QWidget):
             self._finish_auto_scroll(cancelled=True)
             return True
         if self.snap_overlay.isVisible():
-            self.snap_overlay.hide()
+            self.snap_overlay.dismiss()
             return True
         if self.snip_overlay.isVisible():
-            self.snip_overlay.hide()
+            self.snip_overlay.dismiss()
             return True
         return False
 

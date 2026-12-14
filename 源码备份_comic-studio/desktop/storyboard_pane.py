@@ -1506,7 +1506,7 @@ class StoryboardPane(QWidget):
         self._scroll_to_panel_soon(self.selected_panel_id)
 
         self._schedule_save("截图入表")
-        self.status_message.emit(f"✅ 截图已存入第 {idx} 行（{pixmap.width()}×{pixmap.height()}）")
+        self.status_message.emit(f"✅ 截图已存入第 {idx + 1} 行（{pixmap.width()}×{pixmap.height()}）")
 
     def receive_batch_images(self, pil_images):
         """接收自动滚屏切分筛选后的多张 PIL.Image，批量写入项目目录并按顺序填入右侧分镜表"""
@@ -1664,9 +1664,55 @@ class StoryboardPane(QWidget):
         if pid not in ids:
             return
         dialog = PanelPreviewDialog(ids, pid, self._find_panel, self._proj_dir(self.project["id"]),
-                                    self._erase_row, self)
+                                    self._erase_row, self, save_snip=self._save_preview_snip)
         dialog.exec()
         dialog.deleteLater()
+
+    def _save_preview_snip(self, pid, pixmap, *, insert, parent):
+        """Commit one crop to the displayed row, independent of browser capture/auto-advance."""
+        index, source = self._find_panel(pid)
+        if not source or self.has_running_task() or pixmap.isNull():
+            QMessageBox.warning(parent, "无法保存截图", "请检查当前分镜和后台任务。")
+            return None
+        previous, selected = self.project, self.selected_panel_id
+        path = None
+        try:
+            path = self._image_version_path(".png")
+            if not pixmap.save(str(path), "PNG"):
+                raise OSError("无法写入截图，请检查目录权限和磁盘空间。")
+            base = self._make_blank_panel() if insert else source
+            row = self._panel_with_version(base, path, False)
+            for key in ("subject_override", "subject_fx", "subject_fy", "framing_review",
+                        "jianying_motion", "motion_plan", "cleanup_revision"):
+                row.pop(key, None)
+            panels = previous["panels"].copy()
+            if insert:
+                index += 1
+                panels.insert(index, row)
+            else:
+                panels[index] = row
+            self.project = {**previous, "panels": panels}
+            self.selected_panel_id = row["id"]
+            self._save_project("截图插入分镜" if insert else "截图替换分镜")
+        except (OSError, ValueError) as exc:
+            self.project, self.selected_panel_id = previous, selected
+            if path is not None:
+                path.unlink(missing_ok=True)
+            QMessageBox.critical(parent, "截图保存失败", str(exc))
+            return None
+        if insert:
+            widget = self._create_row_widget(index, row)
+            self.list_lay.insertWidget(index, widget)
+            self.row_widgets[row["id"]] = widget
+            self._renumber_rows(index + 1)
+        else:
+            widget = self.row_widgets[pid]
+            widget.panel = row
+            widget.refresh_thumb()
+            widget._refresh_framing_label()
+        self._update_selection_highlight()
+        self._scroll_to_panel_soon(row["id"])
+        return row["id"]
 
     def _erase_row(self, pid, *, parent=None):
         parent = parent if parent is not None else self
