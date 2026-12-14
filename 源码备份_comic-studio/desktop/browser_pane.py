@@ -5,6 +5,7 @@ import base64
 import mmap
 import math
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import subprocess
@@ -81,6 +82,15 @@ from desktop.chrome_view import ChromeSession, ChromeView
 
 WEB_VIEWS = (QWebEngineView, ChromeView)
 DEFAULT_PAGE = "https://www.kuaikanmanhua.com/"
+
+
+def _is_bili_manga(url):
+    # B 漫翻页时，Chrome 工作区会更新页码但从第 4 页起画布可能一直空白。
+    # 首页、目录和阅读页共用分集内的 Qt 会话，保证弹窗和登录状态一致。
+    address = QUrl(url or "")
+    return (address.scheme() in ("http", "https")
+            and address.host().rstrip(".").lower() == "manga.bilibili.com")
+
 
 _BROWSER_STYLE = """
 QWidget#browserPane, QFrame#addressBar, QFrame#toolBar {background:#fff;color:#263442;}
@@ -1268,7 +1278,8 @@ class _ComicWebPage(QWebEnginePage):
 
     def createWindow(self, win_type):
         # 网页里点击新标签打开链接时，直接在左侧多标签栏新建标签页
-        new_view = self.browser_pane.add_web_tab(None, switch=True)
+        # Qt 必须拿到同一 profile 的 QWebEnginePage，即使其他标签在使用 Chrome。
+        new_view = self.browser_pane.add_web_tab(switch=True, use_qt=True)
         return new_view.page()
 
 
@@ -1383,6 +1394,8 @@ class BrowserPane(QWidget):
         self.chrome = None
         self.profile = None
         runtime = Path(self._data_dir) / "browser_profiles" / project_id if self.project_dir else prefs
+        self._qt_dir = runtime / "qt" if self.project_dir else runtime
+        self._qt_profile_name = "ComicStudio_" + (project_id or "Legacy")
         notice = ""
         if os.name == "nt" and self.project_dir and os.environ.get("COMICSTUDIO_BROWSER", "chrome").lower() != "qt":
             try:
@@ -1392,18 +1405,7 @@ class BrowserPane(QWidget):
             except (OSError, RuntimeError) as exc:
                 notice = f"Chrome 暂不可用，已使用兼容浏览器。{exc}"
         if not self.chrome:
-            qt_dir = runtime / "qt" if self.project_dir else runtime
-            self.profile = QWebEngineProfile("ComicStudio_" + (project_id or "Legacy"), self)
-            self.profile.setPersistentStoragePath(str(qt_dir))
-            self.profile.setCachePath(str(qt_dir / "cache"))
-            self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
-            self._ad_blocker = _ComicAdBlocker(self)
-            self.profile.setUrlRequestInterceptor(self._ad_blocker)
-            settings = self.profile.settings()
-            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
-            settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
-            settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
-            self.profile.downloadRequested.connect(self._on_profile_download_requested)
+            self._ensure_qt_profile()
         if self.project_dir and not notice:
             marker = runtime / ("chrome" if self.chrome else "qt") / ".workspace-created"
             if not marker.exists():
@@ -1835,10 +1837,26 @@ class BrowserPane(QWidget):
             self._rebuild_bookmark_bar()
 
     # ---------- Tabs & Navigation ----------
-    def add_web_tab(self, url=None, switch=True, *, target=None):
-        if self.chrome:
+    def _ensure_qt_profile(self):
+        if self.profile is not None:
+            return
+        self.profile = QWebEngineProfile(self._qt_profile_name, self)
+        self.profile.setPersistentStoragePath(str(self._qt_dir))
+        self.profile.setCachePath(str(self._qt_dir / "cache"))
+        self.profile.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
+        self._ad_blocker = _ComicAdBlocker(self)
+        self.profile.setUrlRequestInterceptor(self._ad_blocker)
+        settings = self.profile.settings()
+        settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.AutoLoadImages, True)
+        settings.setAttribute(QWebEngineSettings.WebAttribute.LocalStorageEnabled, True)
+        self.profile.downloadRequested.connect(self._on_profile_download_requested)
+
+    def add_web_tab(self, url=None, switch=True, *, target=None, use_qt=False):
+        if self.chrome and not use_qt and not _is_bili_manga(url):
             view = ChromeView(self.chrome, target, blocked_hosts=_SAFE_AD_HOSTS)
         else:
+            self._ensure_qt_profile()
             view = QWebEngineView()
             page = _ComicWebPage(self.profile, self, view)
             view.setPage(page)
@@ -1858,6 +1876,9 @@ class BrowserPane(QWidget):
 
         if url:
             view.setUrl(QUrl(url))
+        elif target:
+            # Chrome 弹窗可能在信号连接前已完成首次导航。
+            self._on_url_changed(view, view.url())
         return view
 
     def snapshot_workspace(self, callback):
@@ -1894,7 +1915,7 @@ class BrowserPane(QWidget):
                 url = QUrl.fromLocalFile(path)
             if url.scheme().lower() not in ("https", "http", "file", "about"):
                 continue
-            view = self.add_web_tab(switch=False)
+            view = self.add_web_tab(switch=False, use_qt=_is_bili_manga(url))
             view._workspace_record = dict(record, url=url.toString())
             view._restore_pending = bool(record.get("position"))
             view.setZoomFactor(browser_workspace.zoom_value(record.get("zoom")))
@@ -1932,10 +1953,12 @@ class BrowserPane(QWidget):
 
     def open_url_in_current_or_new(self, url):
         w = self.tabs.currentWidget()
-        if isinstance(w, WEB_VIEWS):
+        use_qt = not self.chrome or _is_bili_manga(url)
+        if isinstance(w, QWebEngineView if use_qt else ChromeView):
             w._restore_pending = False
             w.setUrl(QUrl(url))
         else:
+            # 跨浏览器打开新标签，保留原页面的历史与阅读位置。
             self.add_web_tab(url, switch=True)
 
     def open_local_comic_tab(self):
@@ -2060,6 +2083,8 @@ class BrowserPane(QWidget):
         if self._workspace_closed or sip.isdeleted(view):
             return
         view._workspace_loaded = ok
+        if ok and isinstance(view, QWebEngineView) and _is_bili_manga(view.url()):
+            self._watch_bili_reader(view)
         if ok and view._restore_pending:
             browser_workspace.restore_web(self, view)
         if view is self.tabs.currentWidget():
@@ -2072,6 +2097,42 @@ class BrowserPane(QWidget):
         self._kanfan_stable_ticks = 0
         if self._kanfan_enabled and url.startswith(("http://", "https://", "file://")):
             QTimer.singleShot(700, lambda v=view, u=url: self._auto_translate_after_load(v, u))
+
+    def _watch_bili_reader(self, view):
+        # 阅读器异步加载索引，网页本身可能已经报告加载成功。只重试明确的索引错误。
+        url = view.url()
+        if not re.fullmatch(r"/mc[0-9]+/[0-9]+/?", url.path()):
+            return
+        if getattr(view, "_bili_retried_path", None) == url.path():
+            return
+        document = view._chapter_document
+
+        def current():
+            return (not self._workspace_closed and not sip.isdeleted(view)
+                    and view._chapter_document is document and view.url() == url)
+
+        def checked(state):
+            if not current():
+                return
+            if state == "index_error":
+                view._bili_retried_path = url.path()
+                LOGGER.info("Bilibili reader image index failed; retrying once")
+                view.reload()
+            elif state == "waiting":
+                delay = next(delays, None)
+                if delay is not None:
+                    QTimer.singleShot(delay, check)
+
+        def check():
+            if current():
+                view.page().runJavaScript("""(() => {
+                    const text = document.body?.innerText.slice(0, 300) || '';
+                    if (text.includes('漫画图片索引载入失败') && text.includes('重试')) return 'index_error';
+                    return document.querySelector('.manga-reader canvas') ? 'ready' : 'waiting';
+                })()""", checked)
+
+        delays = iter((500, 1000, 2000, 4000, 8000))
+        check()
 
     def _auto_translate_after_load(self, view, expected_url):
         if self._workspace_closed or sip.isdeleted(view) or not self.isVisible() or not self._kanfan_enabled or self._scroll_active or self._kanfan_busy:
@@ -3640,11 +3701,30 @@ class BrowserPane(QWidget):
             self.tabs.setTabToolTip(idx, title)
 
     def _on_url_changed(self, view, qurl):
+        if getattr(view, "_bili_retried_path", None) != qurl.path():
+            view._bili_retried_path = None
+        if isinstance(view, ChromeView) and _is_bili_manga(qurl):
+            # 从搜索结果或重定向进入 B 漫，在 Chrome 事件回调结束后再切换视图。
+            QTimer.singleShot(0, lambda: self._switch_bili_to_qt(view, qurl))
         if getattr(view, "_chapter_url", None) != qurl:
             view._chapter_url = QUrl(qurl)
             self._chapter_document_left(view)
         if self.tabs.currentWidget() is view:
             self.url_edit.setText(qurl.toString())
+
+    def _switch_bili_to_qt(self, view, url):
+        if self._workspace_closed or sip.isdeleted(view) or view.url() != url:
+            return
+        idx = self.tabs.indexOf(view)
+        if idx < 0:
+            return
+        replacement = self.add_web_tab(switch=False, use_qt=True)
+        replacement.setZoomFactor(view.zoomFactor())
+        if view is self.tabs.currentWidget():
+            self.tabs.setCurrentWidget(replacement)
+        self._close_tab(idx)
+        self.tabs.tabBar().moveTab(self.tabs.indexOf(replacement), idx)
+        replacement.setUrl(url)
 
     def _chapter_document_left(self, view):
         view._chapter_document = object()
