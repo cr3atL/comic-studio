@@ -76,6 +76,12 @@ def test_source(directory=None, version="1.2.0", notes="真实的测试更新说
 
 
 class TransportTests(unittest.TestCase):
+    def test_renamed_repository_preserves_installed_launcher_identity(self):
+        import publish_release
+        self.assertEqual(u.API, "https://api.github.com/repos/cr3atL/comic-studio")
+        self.assertEqual(publish_release.REPO, u.GITHUB_REPO)
+        self.assertEqual(u.REPO, "cr3atL/comic-studio-v10")
+
     def test_versions_and_path_boundary(self):
         self.assertGreater(u.version_key("v1.10.0"), u.version_key("v1.9.0"))
         self.assertEqual(u.version_key("v1.0"), (1, 0, 0))

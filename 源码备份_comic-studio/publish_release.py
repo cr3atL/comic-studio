@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from comicstudio_version import APP_VERSION
-from portable_update import REPO, asset_names, digest, normalize_notes, version_key
+from portable_update import GITHUB_REPO as REPO, asset_names, digest, normalize_notes, version_key
 from release_assets import release_notes, verify_bundle
 
 
