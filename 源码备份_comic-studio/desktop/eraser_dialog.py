@@ -1,8 +1,7 @@
 import os
 import tempfile
-import shutil
 import uuid
-from PyQt6.QtCore import Qt, QPoint, QThread, pyqtSignal
+from PyQt6.QtCore import QBuffer, QIODevice, Qt, QPoint, QThread, pyqtSignal
 from PyQt6.QtGui import QUndoCommand, QUndoStack, QKeySequence, QPixmap, QPainter, QPen, QColor, QImage
 from PyQt6.QtWidgets import (
     QDialog,
@@ -16,38 +15,30 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QWidget,
 )
-from desktop.ai_workers import run_lama_inpaint_subprocess
+from config import lama_command, load_settings
+from desktop.ai_workers import run_inpaint
 from desktop.tool_dialog_theme import ToolComboBox, apply_tool_theme, set_state
 from diagnostics import LOGGER
 
 
 class _InpaintThread(QThread):
-    done = pyqtSignal(str)
+    done = pyqtSignal(str, str)
     fail = pyqtSignal(str)
 
-    def __init__(self, img_path, mask_path, out_path, engine):
+    def __init__(self, img_path, mask_png, out_path, engine):
         super().__init__()
         self.img_path = img_path
-        self.mask_path = mask_path
+        self.mask_png = mask_png
         self.out_path = out_path
         self.engine = engine
 
     def run(self):
         try:
-            with tempfile.TemporaryDirectory(prefix=".inpaint-", dir=os.path.dirname(self.out_path)) as stage:
-                output = os.path.join(stage, os.path.basename(self.out_path))
-                run_lama_inpaint_subprocess(self.img_path, self.mask_path, output, engine=self.engine)
-                os.replace(output, self.out_path)
-            self.done.emit(self.out_path)
+            used = run_inpaint(self.img_path, self.mask_png, self.out_path, self.engine)
+            self.done.emit(self.out_path, used)
         except Exception as e:
             LOGGER.exception("Manual image inpainting failed")
             self.fail.emit(str(e))
-        finally:
-            if os.path.isfile(self.mask_path):
-                try:
-                    os.remove(self.mask_path)
-                except OSError:
-                    LOGGER.warning("Could not remove the temporary inpainting mask", exc_info=True)
 
 
 class _MaskEdit(QUndoCommand):
@@ -71,6 +62,8 @@ class _MaskCanvas(QWidget):
         self.history = QUndoStack(self)
         self.history.setUndoLimit(50)
         self.base_pixmap = QPixmap(image_path)
+        if self.base_pixmap.isNull():
+            raise OSError(f"无法打开待擦除的图片，请检查文件是否完整：{image_path}")
         self.img_w = self.base_pixmap.width()
         self.img_h = self.base_pixmap.height()
         # 限制弹窗显示最大宽度为 780px，保持等比缩放
@@ -140,7 +133,7 @@ class _MaskCanvas(QWidget):
     def change_image(self, path, label):
         self.history.push(_MaskEdit(self, label, (self.image_path, self.strokes.copy()), (path, [])))
 
-    def save_mask_png(self, path):
+    def mask_png(self):
         mask = QImage(self.img_w, self.img_h, QImage.Format.Format_Grayscale8)
         mask.fill(0)
         p = QPainter(mask)
@@ -156,7 +149,10 @@ class _MaskCanvas(QWidget):
                 for i in range(len(pts) - 1):
                     p.drawLine(pts[i], pts[i + 1])
         p.end()
-        mask.save(path, "PNG")
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly) or not mask.save(buffer, "PNG"):
+            raise OSError("无法生成擦除蒙版，请检查图片尺寸和可用内存。")
+        return bytes(buffer.data())
 
 
 class EraserDialog(QDialog):
@@ -164,12 +160,10 @@ class EraserDialog(QDialog):
         super().__init__(parent)
         self.image_path = image_path
         self.applied = False
-        self._versions = tempfile.TemporaryDirectory(prefix=".eraser-versions-", dir=os.path.dirname(image_path))
         self.setWindowTitle("擦除文字与水印")
         apply_tool_theme(self, 860, 700)
         self._busy = False
         self._thread = None
-        self._tmp_mask = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 16, 12)
@@ -182,6 +176,10 @@ class EraserDialog(QDialog):
         self.cmb_engine.setAccessibleName("擦除引擎")
         self.cmb_engine.addItem("LaMa 修复", "lama")
         self.cmb_engine.addItem("OpenCV 快速修补", "fast")
+        if not lama_command(load_settings()):
+            self.cmb_engine.setCurrentIndex(self.cmb_engine.findData("fast"))
+            self.cmb_engine.model().item(0).setEnabled(False)
+            self.cmb_engine.setToolTip("LaMa 组件缺失或损坏。请补齐 tools/lama_worker 和 tools/lama_model 后重新打开擦除窗口。")
         bar.addWidget(self.cmb_engine)
 
         bar.addSpacing(10)
@@ -199,6 +197,7 @@ class EraserDialog(QDialog):
         lay.addWidget(self.toolbar)
 
         self.canvas = _MaskCanvas(image_path)
+        self._versions = tempfile.TemporaryDirectory(prefix=".erase-", dir=os.path.dirname(image_path))
         scroll = QScrollArea()
         scroll.setObjectName("imageArea")
         scroll.viewport().setObjectName("imageViewport")
@@ -257,34 +256,34 @@ class EraserDialog(QDialog):
         if not self.canvas.strokes:
             QMessageBox.information(self, "提示", "请先涂抹需要擦除的区域")
             return
-        fd, mask_path = tempfile.mkstemp(suffix=".png")
-        os.close(fd)
-        self._tmp_mask = mask_path
-        self.canvas.save_mask_png(mask_path)
+        try:
+            mask_png = self.canvas.mask_png()
+        except OSError as exc:
+            self._on_fail(str(exc))
+            return
 
         engine = self.cmb_engine.currentData()
         self.btn_run.setEnabled(False)
         set_state(self.lbl_status, "state", "")
         self.lbl_status.setText("正在擦除…")
 
-        output = os.path.join(self._versions.name, uuid.uuid4().hex + (os.path.splitext(self.image_path)[1] or ".png"))
+        output = os.path.join(self._versions.name, uuid.uuid4().hex + ".png")
         self._set_busy(True)
-        self._thread = _InpaintThread(self.canvas.image_path, mask_path, output, engine)
+        self._thread = _InpaintThread(self.canvas.image_path, mask_png, output, engine)
         self._thread.done.connect(self._on_done)
         self._thread.fail.connect(self._on_fail)
         self._thread.start()
 
-    def _on_done(self, out_path):
-        if self._tmp_mask and os.path.isfile(self._tmp_mask):
-            try:
-                os.remove(self._tmp_mask)
-            except OSError:
-                pass
+    def _on_done(self, out_path, used):
         self.canvas.change_image(out_path, "擦除图片")
         self._set_busy(False)
         self.btn_run.setEnabled(True)
         set_state(self.lbl_status, "state", "success")
-        self.lbl_status.setText("擦除完成。可继续涂抹，或点「完成」保存。")
+        if used != self.cmb_engine.currentData():
+            self.cmb_engine.setCurrentIndex(self.cmb_engine.findData(used))
+            self.lbl_status.setText("LaMa 不可用，已用 OpenCV 快速修补。可撤销或点「完成」保存。")
+        else:
+            self.lbl_status.setText("擦除完成。可继续涂抹，或点「完成」保存。")
 
     def _on_fail(self, err):
         self._set_busy(False)
@@ -298,7 +297,7 @@ class EraserDialog(QDialog):
             return
         if self.canvas.image_path != self.image_path:
             try:
-                shutil.copyfile(self.canvas.image_path, self.image_path)
+                os.replace(self.canvas.image_path, self.image_path)
             except OSError as exc:
                 QMessageBox.critical(self, "保存擦除结果失败", str(exc))
                 return

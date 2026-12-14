@@ -17,7 +17,6 @@ from config import DEFAULT_SETTINGS, write_json_atomic
 from desktop.eraser_dialog import EraserDialog
 from desktop.panel_preview import PanelPreviewDialog
 from desktop.storyboard_pane import StoryboardPane
-from engines.inpaint import inpaint_image
 from engines.project_store import create_project
 
 
@@ -144,12 +143,6 @@ class PanelPreviewTests(unittest.TestCase):
             dialog.compare.click()
             self.assertEqual(dialog.view.image.pixmap().toImage().pixelColor(500, 700).name(), "#000000")
 
-        def local_backend(source, mask, output, engine):
-            return inpaint_image(source, Path(mask).read_bytes(), output, "", engine=engine)
-
-        # Exercise the real OpenCV operation without depending on the optional portable worker.
-        if not os.environ.get("COMICSTUDIO_TEST_NATIVE_INPAINT"):
-            self.enterContext(patch("desktop.eraser_dialog.run_lama_inpaint_subprocess", local_backend))
         self.run_modal(PanelPreviewDialog, self.board.row_widgets[self.first].lbl_thumb.click, check)
         doc = json.loads(self.project_file.read_text(encoding="utf-8"))
         panel = doc["panels"][2]

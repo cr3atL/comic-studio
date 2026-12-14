@@ -10,7 +10,7 @@ Windows 上的漫画与漫剧创作工作台，支持漫画分镜整理、图像
 
 从[正式版本](https://github.com/cr3atL/comic-studio-v10/releases/latest)下载 Windows x64 附件。
 
-- **首次安装**　下载名称以 `-portable.zip` 结尾的便携包，解压到可写目录，双击「漫创工坊.exe」。包内含程序运行环境、特效、转场、音效、OCR 和 FFmpeg。工作台采集使用本机安装的 Google Chrome Stable。
+- **首次安装或补齐工具**　下载名称以 `-portable.zip` 结尾的便携包，完整解压到可写的新目录，双击「漫创工坊.exe」。从 1.2.4 起，完整包包含 LaMa 擦图、OpenCV 快速修补、Real-ESRGAN 超分、Piper 中文离线配音、字体、特效、转场、音效、OCR 和 FFmpeg。超分需要支持 Vulkan 的显卡和驱动。工作台采集使用本机安装的 Google Chrome Stable。
 - **从 V10 迁移**　关闭旧程序。原目录含 `_internal/python312.dll` 且使用同一套 V10 运行组件时，将 `-migration.zip` 解压至原目录即可。如果运行环境不同或版本不明，先把完整便携包解压到一个新目录，再把旧版的 `data/`、`settings.json`（如有）和自备工具复制到新目录。原来单独存放的作品仍可通过原设置中的 `data_dir` 打开。
 - **下一次更新**　大厅发现正式新版后，点击「更新到…」即可升级。完成后大厅自动显示本版更新日志，也可以从侧栏的「更新说明」回看。私有仓库阶段可使用已授权的 GitHub CLI 账户或环境变量 `COMICSTUDIO_READ_TOKEN` 提供读取权限；公开仓库支持免登录检查。
 - **单独补素材**　`comicstudio-media-v*.zip` 和 `comicstudio-ocr-v*.zip` 均包含 `assets/` 目录，可解压到便携程序根目录。独立工具及自备模型仍可沿用原便携目录中的配置。

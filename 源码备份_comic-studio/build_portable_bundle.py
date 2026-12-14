@@ -1,8 +1,10 @@
 """Assemble the standalone Windows program from a signed migration and reviewed inputs."""
 import argparse
+import hashlib
 from importlib import metadata
 import json
 from pathlib import Path
+import re
 import shutil
 import stat
 import tempfile
@@ -12,6 +14,56 @@ from comicstudio_version import APP_VERSION
 from official_assets import MANIFEST, checked_bytes, read_manifest
 from portable_update import LAUNCHER, asset_names, safe_path
 from release_assets import FIRST_RUN, ROOT, release_notes, verify_bundle
+
+TOOL_MANIFEST = Path(__file__).with_name("portable_tools.sha256")
+PIPER_DLLS = {
+    f"tools/piper/{dll}": f"tools/lama_worker/{dll}"
+    for dll in ("msvcp140.dll", "VCRUNTIME140.dll", "vcruntime140_1.dll")
+}
+REQUIRED_TOOLS = {
+    *PIPER_DLLS.values(),
+    "tools/lama_worker/lama_worker.exe", "tools/lama_worker/torch/lib/torch_cpu.dll",
+    "tools/lama_worker/python38.dll", "tools/lama_worker/base_library.zip",
+    "tools/lama_worker/cv2/cv2.pyd", "tools/lama_model/big-lama.pt",
+    "tools/realesrgan/realesrgan-ncnn-vulkan.exe", "tools/realesrgan/models/realesrgan-x4plus-anime.bin",
+    "tools/piper/piper.exe", "tools/piper/models/zh_CN-huayan-medium.onnx",
+    "tools/piper/models/zh_CN-huayan-medium.onnx.json", "tools/piper/espeak-ng-data/phontab",
+    "tools/fonts/zh-hans.ttf", "tools/ffmpeg/ffmpeg.exe", "tools/ffmpeg/ffprobe.exe",
+}
+
+
+def tool_files(manifest):
+    # 只允许已核对过的运行文件，不能把整个 tools/ 连同用户模型和缓存一起打包。
+    files = {}
+    seen = {name.casefold() for name in PIPER_DLLS}
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        digest, _, name = line.partition("  ")
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or not name.startswith("tools/") or name.casefold() in seen
+                or any(part in ("", ".", "..") or part.endswith((" ", ".")) for part in name.split("/"))
+                or any(c in name for c in '\\:<>"|?*')):
+            raise ValueError(f"无效或重复的工具清单项：{name}")
+        seen.add(name.casefold())
+        files[name] = digest
+    missing = REQUIRED_TOOLS.difference(files)
+    if missing:
+        raise ValueError("便携包缺少必备组件：" + "、".join(sorted(missing)))
+    return files
+
+
+def add_tools(archive, root, manifest=TOOL_MANIFEST):
+    files = tool_files(manifest)
+    # Piper 子进程在自己的目录查找 VC 运行库，复用已核验的 LaMa 依赖。
+    for member in (*files, *PIPER_DLLS):
+        source = PIPER_DLLS.get(member, member)
+        path = safe_path(root / source)
+        actual = hashlib.sha256()
+        with path.open("rb") as src, archive.open(member, "w") as dest:
+            while chunk := src.read(1024 * 1024):
+                actual.update(chunk)
+                dest.write(chunk)
+        if actual.hexdigest() != files[source]:
+            raise ValueError(f"便携组件 SHA-256 不匹配：{source}")
 
 
 def add_licenses(archive):
@@ -63,8 +115,8 @@ def build(releases, public_key, commit, output):
                     data = checked_bytes(ROOT, entry)
                     if entry["path"] not in components:
                         archive.writestr(entry["path"], data)
-            for member in ("assets/jianying_templates.json", "assets/official_assets.json",
-                           "tools/ffmpeg/ffmpeg.exe", "tools/ffmpeg/ffprobe.exe", "CHANGELOG.md"):
+            add_tools(archive, ROOT)
+            for member in ("assets/jianying_templates.json", "assets/official_assets.json", "CHANGELOG.md"):
                 if member not in components:
                     archive.write(safe_path(ROOT / member), member)
             add_licenses(archive)

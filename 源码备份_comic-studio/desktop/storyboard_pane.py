@@ -308,7 +308,7 @@ class _PanelRowWidget(QFrame):
         tools = QHBoxLayout()
         tools.setSpacing(3)
         t_btns = [
-            ("擦", "AI 无痕擦字 (LaMa)", lambda: self.request_erase.emit(self.panel_id)),
+            ("擦", "擦除文字与水印", lambda: self.request_erase.emit(self.panel_id)),
             ("超", "Real-ESRGAN 4x 超分", lambda: self.request_upscale.emit(self.panel_id)),
             ("截", "在左侧重新框选截图", lambda: self.request_snip.emit(self.panel_id)),
             ("原", "还原原始图片", lambda: self.request_revert.emit(self.panel_id)),
@@ -1671,14 +1671,18 @@ class StoryboardPane(QWidget):
     def _erase_row(self, pid, *, parent=None):
         parent = parent if parent is not None else self
         _, panel = self._find_panel(pid)
-        if not panel or not os.path.isfile(panel.get("image_path") or ""):
+        if not panel or not panel.get("image_path"):
             QMessageBox.information(parent, "提示", "该行还没有截图")
             return False
         src = Path(panel["image_path"])
+        if not src.is_file():
+            QMessageBox.warning(parent, "找不到分镜图片", f"请检查图片是否已移动，或重新导入图片。\n{src}")
+            return False
         path = None
         try:
             path = self._image_version_path(src.suffix)
-            shutil.copy2(src, path)
+            # 工作副本不继承导入文件的只读属性。
+            shutil.copyfile(src, path)
             dlg = EraserDialog(str(path), parent)
             dlg.exec()
             applied = dlg.applied

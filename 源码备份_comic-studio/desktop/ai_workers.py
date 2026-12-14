@@ -4,54 +4,41 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image
 
 # 让 desktop/ 下的模块能导入根目录的 config 和 engines
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from config import load_settings
+from config import lama_command, load_settings
 from diagnostics import LOGGER
+from engines.inpaint import inpaint_image
 from engines.upscaler import upscale_image
 from engines.jianying import export_jianying_draft
 
-LAMA_PYTHON_EXE = r"D:\ManHua\python-aiearser\python.exe"
 
-
-def run_lama_inpaint_subprocess(image_path, mask_path, output_path, engine="lama"):
-    r"""
-    优先调用便携版内置的 tools/lama_worker/lama_worker.exe，
-    开发模式回退到本机 D:\ManHua\python-aiearser\python.exe。
-    """
-    cfg = load_settings()
-    model_path = cfg["lama_model_path"]
-    worker_exe = cfg.get("lama_worker_exe") or ""
-    model_dir = None
-    if worker_exe and os.path.isfile(worker_exe):
-        model_dir = os.path.dirname(os.path.abspath(model_path))
-        cmd = [
-            os.path.abspath(worker_exe),
-            os.path.abspath(image_path),
-            os.path.abspath(mask_path),
-            os.path.abspath(output_path),
-            os.path.basename(model_path),
-            engine,
-        ]
-    else:
-        cli_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_lama_cli.py")
-        cmd = [
-            LAMA_PYTHON_EXE,
-            cli_script,
-            image_path,
-            mask_path,
-            output_path,
-            model_path,
-            engine,
-        ]
-    try:
+def _run_lama(command, model, image_path, mask_png, output_path):
+    # 只给 LaMa 写临时蒙版。所有文件在同一工作目录内，由同一个线程清理。
+    with tempfile.TemporaryDirectory(prefix="lm-", dir=os.path.dirname(output_path)) as stage:
+        mask = Path(stage) / "mask.png"
+        result = Path(stage) / "out.png"
+        mask.write_bytes(mask_png)
+        # 旧版 torch 只能可靠地打开 ASCII 文件名，中文目录可通过 cwd 传入。
+        model = Path(model)
+        if not model.name.isascii():
+            alias = Path(stage) / "model.pt"
+            try:
+                os.link(model, alias)
+            except OSError:  # 不同盘符或不支持硬链接的文件系统
+                shutil.copyfile(model, alias)
+            model = alias
         proc = subprocess.run(
-            cmd,
-            cwd=model_dir,
+            [*command, os.path.abspath(image_path), str(mask), str(result), model.name, "lama"],
+            cwd=str(model.parent),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -60,14 +47,39 @@ def run_lama_inpaint_subprocess(image_path, mask_path, output_path, engine="lama
             timeout=180,
             creationflags=0x08000000 if os.name == "nt" else 0,
         )
-    except subprocess.TimeoutExpired as exc:
-        stderr = (exc.stderr or b"").decode("utf-8", errors="replace")
-        LOGGER.error("LaMa process timed out; stderr=%s", stderr[-1800:])
-        raise RuntimeError("LaMa 擦字进程等待超时，请查看诊断日志") from exc
-    if proc.returncode != 0 or not os.path.isfile(output_path):
-        err = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"AI 擦字失败（退出码 {proc.returncode}）: {err[-1200:]}")
-    return output_path
+        if proc.returncode or not result.is_file():
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"LaMa 未生成结果（退出码 {proc.returncode}）: {err[-1200:]}")
+        with Image.open(result) as repaired, Image.open(image_path) as source:
+            if repaired.size != source.size:
+                raise ValueError("LaMa 输出尺寸错误")
+            repaired.load()
+        os.replace(result, output_path)
+
+
+def run_inpaint(image_path, mask_png, output_path, engine="lama"):
+    """在擦除线程中执行，返回实际使用的引擎。output_path 是独立的编辑版本。"""
+    if not os.path.isfile(image_path):
+        raise FileNotFoundError(f"找不到待擦除的图片，请检查图片是否已移动：{image_path}")
+    if not mask_png:
+        raise ValueError("无法读取擦除蒙版，请重新涂抹。")
+    if engine == "lama":
+        cfg = load_settings()
+        command = lama_command(cfg)
+        if command:
+            try:
+                _run_lama(command, cfg["lama_model_path"], image_path, mask_png, output_path)
+                return "lama"
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
+                LOGGER.warning("LaMa failed; using OpenCV. worker=%s model=%s",
+                               command[0], cfg["lama_model_path"], exc_info=True)
+        else:
+            LOGGER.warning("LaMa unavailable; using OpenCV. worker=%s model=%s",
+                           cfg.get("lama_worker_exe"), cfg.get("lama_model_path"))
+
+    # 快速模式使用便携包内的 OpenCV，无需外部 Python、torch 或 LaMa。
+    inpaint_image(image_path, mask_png, output_path, model_path="", engine="fast")
+    return "fast"
 
 
 def run_upscale(image_path, output_path, model_name="realesrgan-x4plus-anime", scale=4):

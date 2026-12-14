@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import tempfile
+import zipfile
 from pathlib import Path
 
 from diagnostics import LOGGER
@@ -40,14 +41,10 @@ REALESRGAN_MODELS = _pick_path(
     os.path.join("tools", "realesrgan", "models"),
     os.path.join(LEGACY_ROOT, "realesrgan", "models"),
 )
-LAMA_MODEL_PATH = _pick_path(
-    os.path.join("tools", "lama_model", "big-lama.pt"),
-    os.path.join(LEGACY_ROOT, "lama-cleaner", "model", "torch", "hub", "checkpoints", "big-lama.pt"),
-)
-LAMA_WORKER_EXE = _pick_path(
-    os.path.join("tools", "lama_worker", "lama_worker.exe"),
-    "",
-)
+LAMA_FILES = {
+    "lama_model_path": os.path.join("tools", "lama_model", "big-lama.pt"),
+    "lama_worker_exe": os.path.join("tools", "lama_worker", "lama_worker.exe"),
+}
 FONTS_DIR = _pick_path(
     os.path.join("tools", "fonts"),
     os.path.join(LEGACY_ROOT, "JyFont"),
@@ -130,8 +127,7 @@ DEFAULT_SETTINGS = {
     "jianying_drafts_dir": detect_jianying_drafts_dir(),
     "realesrgan_exe": REALESRGAN_EXE,
     "realesrgan_models": REALESRGAN_MODELS,
-    "lama_model_path": LAMA_MODEL_PATH,
-    "lama_worker_exe": LAMA_WORKER_EXE,
+    **{key: os.path.join(BASE_DIR, rel) for key, rel in LAMA_FILES.items()},
     "fonts_dir": FONTS_DIR,
     "ffmpeg_exe": FFMPEG_EXE,
     "ffprobe_exe": FFPROBE_EXE,
@@ -141,6 +137,64 @@ DEFAULT_SETTINGS = {
     "edge_tts_python": EDGE_TTS_PYTHON,
     "port": 8765,
 }
+
+
+def _resolve_lama_paths(cfg):
+    # 快捷方式的工作目录可能与程序目录不同。每次重查，允许移动或补装组件。
+    for key, relative in LAMA_FILES.items():
+        bundled = os.path.join(BASE_DIR, relative)
+        saved = cfg.get(key)
+        if isinstance(saved, str) and saved.strip():
+            saved = os.path.expanduser(os.path.expandvars(saved.strip().strip('"')))
+            saved = os.path.abspath(os.path.join(BASE_DIR, saved))
+        else:
+            saved = ""
+        candidates = [bundled, saved] if IS_FROZEN else [saved, bundled]
+        if not IS_FROZEN and key == "lama_model_path":
+            candidates.append(os.path.join(LEGACY_ROOT, "lama-cleaner", "model", "torch",
+                                           "hub", "checkpoints", "big-lama.pt"))
+        cfg[key] = next((p for p in candidates if os.path.isfile(p)), saved or bundled)
+
+
+def _valid_lama_model(path):
+    # TorchScript 是 ZIP 容器。仅读目录，避免启动旧 worker 后因模型未解压完整弹出错误窗口。
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        with zipfile.ZipFile(path) as model:
+            names = set(model.namelist())
+            return any(name.endswith("/constants.pkl") and
+                       name.removesuffix("constants.pkl") + "data.pkl" in names for name in names)
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return False
+
+
+def lama_command(cfg):
+    """仅在模型和启动程序同时存在时提供命令，便携版不依赖开发机的 Python。"""
+    if not _valid_lama_model(cfg.get("lama_model_path")):
+        return []
+    worker = cfg.get("lama_worker_exe")
+    if worker and os.path.isfile(worker):
+        if os.name == "nt":
+            # 文件为空或下载到的是错误页面时，直接启动会弹出阻塞的系统对话框。
+            try:
+                with open(worker, "rb") as exe:
+                    if exe.read(2) != b"MZ":
+                        return []
+            except OSError:
+                return []
+        # 标准组件为目录版，单独拷贝 EXE 无法运行。自定义程序可能采用其他打包方式。
+        if Path(worker) == Path(BASE_DIR) / LAMA_FILES["lama_worker_exe"]:
+            required = ("base_library.zip", "python38.dll", "cv2/cv2.pyd", "torch/lib/torch_cpu.dll")
+            if any(not (Path(worker).parent / file).is_file() for file in required):
+                return []
+        return [worker]
+    if not IS_FROZEN:
+        cli = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desktop", "run_lama_cli.py")
+        python = os.path.join(LEGACY_ROOT, "python-aiearser", "python.exe")
+        if os.path.isfile(cli) and os.path.isfile(python):
+            return [python, cli]
+    return []
 
 
 def load_settings():
@@ -154,13 +208,12 @@ def load_settings():
         except (OSError, ValueError):
             LOGGER.warning("Could not read settings; using defaults", exc_info=True)
 
+    _resolve_lama_paths(cfg)
     # 便携版跨设备/换盘符自动自愈：即使连同 settings.json 一起拷贝到另一台电脑，也能自动重新绑定同目录 tools/、data/ 与新电脑剪映目录
     if IS_FROZEN:
         for tool_key in (
             "realesrgan_exe",
             "realesrgan_models",
-            "lama_model_path",
-            "lama_worker_exe",
             "fonts_dir",
             "ffmpeg_exe",
             "ffprobe_exe",
@@ -231,7 +284,7 @@ def get_tool_status():
     ocr_det = os.path.join(ASSETS_DIR, "ocr_models", "ch_PP-OCRv4_det_mobile.onnx")
     return {
         "realesrgan_ready": os.path.isfile(cfg["realesrgan_exe"]),
-        "lama_ready": os.path.isfile(cfg["lama_model_path"]),
+        "lama_ready": bool(lama_command(cfg)),
         "ocr_ready": os.path.isfile(ocr_det),
         "ffmpeg_ready": os.path.isfile(cfg.get("ffmpeg_exe", "")),
         "piper_ready": os.path.isfile(cfg.get("piper_exe", "")) and os.path.isfile(cfg.get("piper_model", "")),

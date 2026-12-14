@@ -6,7 +6,7 @@
 - **分镜总览**：批量导入图片、排序、编辑分镜旁白与时长、一键还原原图
 - **漫画智能切图**：自动识别条漫/长图留白缝隙切分，或按固定高度等分切割
 - **视频抽帧去重**：OpenCV 抽帧 + 图像结构/直方图相似帧去重
-- **AI 无痕擦字**：内置交互式画笔蒙版，调用本地 `big-lama.pt` 深度学习模型（或 OpenCV 极速模式）无痕消除文字/水印
+- **桌面擦图**支持画笔涂抹和撤销。完整便携包内含 LaMa 和 OpenCV。LaMa 组件缺失或运行失败时会改用 OpenCV，复杂纹理的修补效果可能有差异。
 - **Real-ESRGAN 动漫超分**：Vulkan GPU 加速 2x / 3x / 4x 批量画质增强
 - **多语言嵌字与配音**：点击图片定位嵌字（支持简/繁/英/日/韩/泰字体）+ Edge-TTS 免费批量配音并自动同步分镜时长
 - **一键导出剪映草稿**：自动生成标准剪映 PC 草稿（图片轨 + 运镜关键帧 + 配音轨 + BGM + 同步字幕轨）
@@ -32,7 +32,9 @@ python .\源码备份_comic-studio\rebuild_portable.py .\漫创工坊.exe.v10-or
 
 ## 构建带自动更新的便携版
 
-在仓库根目录使用与现有运行时匹配的 Windows x64 Python 3.12、项目依赖及系统 .NET Framework 4 编译器。原始 EXE、`_internal/`、FFmpeg 和官方素材来自构建机的便携目录。签名私钥路径由发布端通过 `COMICSTUDIO_SIGNING_KEY` 提供。首次生成启动器使用仓库内固定的公钥。
+在仓库根目录使用与现有运行时匹配的 Windows x64 Python 3.12、项目依赖及系统 .NET Framework 4 编译器。原始 EXE、`_internal/`、`tools/` 和官方素材来自构建机的便携目录。签名私钥路径由发布端通过 `COMICSTUDIO_SIGNING_KEY` 提供。首次生成启动器使用仓库内固定的公钥。
+
+构建完整便携包时，`build_portable_bundle.py` 按 `portable_tools.sha256` 逐个校验并装入 LaMa 程序和模型、Real-ESRGAN 超分、Piper 中文离线配音、字体及 FFmpeg。工具文件缺失或内容不符时构建失败。更换运行组件时需复核文件来源和所需依赖，同步更新清单。增量更新和迁移包不包含整套工具。旧安装目录未配齐组件时，请使用完整便携包。
 
 ```powershell
 $src = ".\源码备份_comic-studio"

@@ -92,6 +92,7 @@
 !/源码备份_comic-studio/*.py
 !/源码备份_comic-studio/update_launcher.cs
 !/源码备份_comic-studio/release_public_key.pem
+!/源码备份_comic-studio/portable_tools.sha256
 !/源码备份_comic-studio/*.bat
 !/源码备份_comic-studio/README.md
 !/源码备份_comic-studio/desktop/
