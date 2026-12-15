@@ -1,5 +1,6 @@
 const state = {
   projects: [],
+  revisions: {},
   activeProjectId: null,
   status: null,
   activeTab: "dual",
@@ -62,12 +63,35 @@ function setLoading(show, text = "正在处理中，请稍候...") {
   $("loadingOverlay").classList.toggle("hidden", !show);
 }
 
-async function apiJson(url, options = {}) {
+const projectWrites = new Map();
+
+function apiJson(url, options = {}) {
+  const body = options.body instanceof FormData ? options.body.get("project_id")
+    : typeof options.body === "string" ? JSON.parse(options.body).project_id : null;
+  const id = url.match(/^\/api\/projects\/([^/]+)/)?.[1] || body;
+  if (!id || id === "restore" || !options.method || options.method === "GET") {
+    return sendJson(url, options);
+  }
+  // 同一页面连续提交时，后一个请求使用前一个请求成功后的版本。
+  const previous = projectWrites.get(id) || Promise.resolve();
+  const pending = previous.then(() => {
+    const revision = state.revisions[id];
+    if (!revision) throw new Error("工程已移走，请刷新页面。");
+    return sendJson(url, { ...options, headers: { ...options.headers, "If-Match": `"${revision}"` } });
+  });
+  projectWrites.set(id, pending);
+  return pending.finally(() => {
+    if (projectWrites.get(id) === pending) projectWrites.delete(id);
+  });
+}
+
+async function sendJson(url, options) {
   const res = await fetch(url, options);
   const data = await res.json();
   if (!res.ok || data.error) {
     throw new Error(data.error || `请求失败 (${res.status})`);
   }
+  if (data.project && data.revision) state.revisions[data.project.id] = data.revision;
   return data;
 }
 
@@ -75,8 +99,14 @@ function activeProject() {
   return state.projects.find((p) => p.id === state.activeProjectId) || null;
 }
 
+function html(value) {
+  return String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
 function mediaUrl(pid, rel, ver = 0) {
-  return `/api/media/${pid}/${rel}?v=${ver}`;
+  const path = rel.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/");
+  return `/api/media/${encodeURIComponent(pid)}/${path}?v=${encodeURIComponent(ver)}`;
 }
 
 function switchTab(tab) {
@@ -103,7 +133,7 @@ function syncProjectState(updatedProj) {
 function renderAll() {
   const sel = $("projectSelect");
   sel.innerHTML = state.projects
-    .map((p) => `<option value="${p.id}" ${p.id === state.activeProjectId ? "selected" : ""}>${p.name} (${p.panels.length})</option>`)
+    .map((p) => `<option value="${html(p.id)}" ${p.id === state.activeProjectId ? "selected" : ""}>${html(p.name)} (${p.panels.length})</option>`)
     .join("");
 
   const proj = activeProject();
@@ -150,19 +180,19 @@ function renderDualTable() {
       const thumbHtml = p.image_rel
         ? `<img src="${mediaUrl(proj.id, p.image_rel, p.ver)}" alt="panel" />
            <div class="dual-thumb-tools">
-             <button class="thumb-ico-btn" onclick="event.stopPropagation();jumpToInpaint('${p.id}')" title="AI擦字">擦</button>
-             <button class="thumb-ico-btn" onclick="event.stopPropagation();upscaleSingle('${p.id}')" title="超分">超</button>
-             <button class="thumb-ico-btn" onclick="event.stopPropagation();jumpToTypeset('${p.id}')" title="嵌字">字</button>
-             ${p.backup_rel ? `<button class="thumb-ico-btn" onclick="event.stopPropagation();revertPanel('${p.id}')" title="还原">原</button>` : ""}
+             <button class="thumb-ico-btn" onclick="event.stopPropagation();jumpToInpaint(${html(JSON.stringify(p.id))})" title="AI擦字">擦</button>
+             <button class="thumb-ico-btn" onclick="event.stopPropagation();upscaleSingle(${html(JSON.stringify(p.id))})" title="超分">超</button>
+             <button class="thumb-ico-btn" onclick="event.stopPropagation();jumpToTypeset(${html(JSON.stringify(p.id))})" title="嵌字">字</button>
+             ${p.backup_rel ? `<button class="thumb-ico-btn" onclick="event.stopPropagation();revertPanel(${html(JSON.stringify(p.id))})" title="还原">原</button>` : ""}
            </div>`
         : `<span>点击选中<br/>左侧拉框截图<br/>或 Ctrl+V 粘贴</span>`;
       return `
-        <tr class="dual-row ${selCls}" data-row-id="${p.id}" onclick="selectDualRow('${p.id}')">
+        <tr class="dual-row ${selCls}" data-row-id="${html(p.id)}" onclick="selectDualRow(${html(JSON.stringify(p.id))})">
           <td>
             <div class="row-id-col">
               <span>${i}</span>
               <button class="row-mini-btn" onclick="event.stopPropagation();insertBlankRow(${i + 1})" title="在下方插入空白行">+</button>
-              <button class="row-mini-btn del" onclick="event.stopPropagation();deletePanel('${p.id}')" title="删除此行">-</button>
+              <button class="row-mini-btn del" onclick="event.stopPropagation();deletePanel(${html(JSON.stringify(p.id))})" title="删除此行">-</button>
             </div>
           </td>
           <td>
@@ -170,17 +200,17 @@ function renderDualTable() {
           </td>
           <td>
             <div class="dual-kf-col">
-              <select class="input-ctrl" onclick="event.stopPropagation()" onchange="updatePanelField('${p.id}', { keyframe: this.value })">${kfOpts}</select>
-              <input class="input-ctrl" type="number" step="0.1" min="0.5" value="${p.duration || 3.5}"
-                onclick="event.stopPropagation()" onchange="updatePanelField('${p.id}', { duration: parseFloat(this.value) })" title="分镜时长(秒)" />
+              <select class="input-ctrl" onclick="event.stopPropagation()" onchange="updatePanelField(${html(JSON.stringify(p.id))}, { keyframe: this.value })">${kfOpts}</select>
+              <input class="input-ctrl" type="number" step="0.1" min="0.5" value="${Number(p.duration) || 3.5}"
+                onclick="event.stopPropagation()" onchange="updatePanelField(${html(JSON.stringify(p.id))}, { duration: parseFloat(this.value) })" title="分镜时长(秒)" />
               ${p.audio_rel ? `<span style="font-size:11px;color:#10b981;">🔊 已配音</span>` : `<span style="font-size:11px;color:var(--muted);">未配音</span>`}
             </div>
           </td>
           <td>
             <textarea class="dual-script-input" placeholder="看着左侧漫画，在这里直接写解说文案..."
-              onfocus="selectDualRow('${p.id}', false)"
+              onfocus="selectDualRow(${html(JSON.stringify(p.id))}, false)"
               oninput="updateLiveWordCount()"
-              onchange="updatePanelField('${p.id}', { text: this.value })">${p.text || ""}</textarea>
+              onchange="updatePanelField(${html(JSON.stringify(p.id))}, { text: this.value })">${html(p.text)}</textarea>
           </td>
         </tr>
       `;
@@ -533,30 +563,30 @@ function renderStoryboard() {
   empty.classList.add("hidden");
   grid.innerHTML = proj.panels
     .map((p, i) => `
-      <div class="panel-card" data-id="${p.id}">
+      <div class="panel-card" data-id="${html(p.id)}">
         <div class="panel-thumb-wrap">
           <span class="panel-idx">#${i + 1}</span>
           ${p.image_rel ? `<img src="${mediaUrl(proj.id, p.image_rel, p.ver)}" alt="panel" />` : `<span class="hint-text" style="margin:0;">尚未截图</span>`}
-          <span class="panel-dim">${p.width || 0}×${p.height || 0}</span>
+          <span class="panel-dim">${Number(p.width) || 0}×${Number(p.height) || 0}</span>
         </div>
         <div class="panel-body">
           <textarea class="panel-textarea" placeholder="输入该分镜的旁白/字幕/配音文案..."
-            onchange="updatePanelField('${p.id}', { text: this.value })">${p.text || ""}</textarea>
+            onchange="updatePanelField(${html(JSON.stringify(p.id))}, { text: this.value })">${html(p.text)}</textarea>
           <div class="panel-meta-row">
-            <span>时长(秒): <input class="panel-dur-input" type="number" step="0.1" min="0.5" value="${p.duration || 3.5}"
-              onchange="updatePanelField('${p.id}', { duration: parseFloat(this.value) })" /></span>
+            <span>时长(秒): <input class="panel-dur-input" type="number" step="0.1" min="0.5" value="${Number(p.duration) || 3.5}"
+              onchange="updatePanelField(${html(JSON.stringify(p.id))}, { duration: parseFloat(this.value) })" /></span>
             <div>
-              <button class="btn btn-sm btn-secondary" onclick="movePanel('${p.id}', -1)" title="前移">◀</button>
-              <button class="btn btn-sm btn-secondary" onclick="movePanel('${p.id}', 1)" title="后移">▶</button>
+              <button class="btn btn-sm btn-secondary" onclick="movePanel(${html(JSON.stringify(p.id))}, -1)" title="前移">◀</button>
+              <button class="btn btn-sm btn-secondary" onclick="movePanel(${html(JSON.stringify(p.id))}, 1)" title="后移">▶</button>
             </div>
           </div>
           ${p.audio_rel ? `<audio class="panel-audio" controls src="${mediaUrl(proj.id, p.audio_rel, p.ver)}"></audio>` : ""}
           <div class="panel-actions">
-            <button class="btn btn-sm btn-secondary" onclick="jumpToInpaint('${p.id}')">擦字</button>
-            <button class="btn btn-sm btn-secondary" onclick="jumpToTypeset('${p.id}')">嵌字</button>
-            <button class="btn btn-sm btn-secondary" onclick="upscaleSingle('${p.id}')">超分</button>
-            ${p.backup_rel ? `<button class="btn btn-sm btn-secondary" onclick="revertPanel('${p.id}')">还原</button>` : ""}
-            <button class="btn btn-sm btn-danger-ghost" onclick="deletePanel('${p.id}')">删</button>
+            <button class="btn btn-sm btn-secondary" onclick="jumpToInpaint(${html(JSON.stringify(p.id))})">擦字</button>
+            <button class="btn btn-sm btn-secondary" onclick="jumpToTypeset(${html(JSON.stringify(p.id))})">嵌字</button>
+            <button class="btn btn-sm btn-secondary" onclick="upscaleSingle(${html(JSON.stringify(p.id))})">超分</button>
+            ${p.backup_rel ? `<button class="btn btn-sm btn-secondary" onclick="revertPanel(${html(JSON.stringify(p.id))})">还原</button>` : ""}
+            <button class="btn btn-sm btn-danger-ghost" onclick="deletePanel(${html(JSON.stringify(p.id))})">删</button>
           </div>
         </div>
       </div>
@@ -567,7 +597,7 @@ function renderStoryboard() {
 function populatePanelSelects() {
   const proj = activeProject();
   const opts = proj && proj.panels.length
-    ? proj.panels.map((p, i) => `<option value="${p.id}">分镜 #${i + 1} (${p.width}×${p.height})</option>`).join("")
+    ? proj.panels.map((p, i) => `<option value="${html(p.id)}">分镜 #${i + 1} (${Number(p.width) || 0}×${Number(p.height) || 0})</option>`).join("")
     : `<option value="">暂无分镜</option>`;
 
   const prevInpaint = $("inpaintPanelSelect").value;
@@ -584,7 +614,7 @@ function populatePanelSelects() {
 
   $("upscaleTarget").innerHTML =
     `<option value="all">当前项目全部 ${proj ? proj.panels.length : 0} 张分镜</option>` +
-    (proj ? proj.panels.map((p, i) => `<option value="${p.id}">仅分镜 #${i + 1} (${p.width}×${p.height})</option>`).join("") : "");
+    (proj ? proj.panels.map((p, i) => `<option value="${html(p.id)}">仅分镜 #${i + 1} (${Number(p.width) || 0}×${Number(p.height) || 0})</option>`).join("") : "");
 }
 
 window.updatePanelField = async (panelId, payload) => {
@@ -833,11 +863,11 @@ function renderTypesetAndTts() {
     .map((p, i) => `
       <div class="tts-item">
         <div class="tts-item-head">
-          <strong>分镜 #${i + 1}（${p.duration || 3.5}秒）</strong>
-          <button class="btn btn-sm btn-secondary" onclick="runSingleTts('${p.id}')">单条配音</button>
+          <strong>分镜 #${i + 1}（${Number(p.duration) || 3.5}秒）</strong>
+          <button class="btn btn-sm btn-secondary" onclick="runSingleTts(${html(JSON.stringify(p.id))})">单条配音</button>
         </div>
         <textarea class="panel-textarea" placeholder="输入配音旁白..."
-          onchange="updatePanelField('${p.id}', { text: this.value })">${p.text || ""}</textarea>
+          onchange="updatePanelField(${html(JSON.stringify(p.id))}, { text: this.value })">${html(p.text)}</textarea>
         ${p.audio_rel ? `<audio class="panel-audio" controls src="${mediaUrl(proj.id, p.audio_rel, p.ver)}"></audio>` : `<span class="hint-text" style="margin:0">尚未生成配音</span>`}
       </div>
     `)
@@ -907,7 +937,7 @@ async function loadStatus() {
     .map((m) => `<option value="${m.id}">${m.label}</option>`)
     .join("");
   $("typesetFont").innerHTML = (st.fonts.length ? st.fonts : ["zh-hans.ttf"])
-    .map((f) => `<option value="${f}" ${f === "zh-hans.ttf" ? "selected" : ""}>${f}</option>`)
+    .map((f) => `<option value="${html(f)}" ${f === "zh-hans.ttf" ? "selected" : ""}>${html(f)}</option>`)
     .join("");
   $("ttsVoice").innerHTML = st.voices
     .map((v) => `<option value="${v.id}">${v.label}</option>`)
@@ -924,6 +954,9 @@ async function loadStatus() {
 async function loadProjects() {
   const data = await apiJson("/api/projects");
   state.projects = data.projects || [];
+  state.revisions = data.revisions || {};
+  const failed = Object.keys(data.failures || {});
+  if (failed.length) showToast(`${failed.length} 个项目无法读取：${failed.slice(0, 3).join("、")}`, "err");
   if (!state.activeProjectId || !state.projects.some((p) => p.id === state.activeProjectId)) {
     state.activeProjectId = state.projects[0]?.id || null;
   }
@@ -944,23 +977,42 @@ function bindEvents() {
   $("btnNewProject").addEventListener("click", async () => {
     const name = prompt("请输入新漫剧项目名称：", "新漫剧项目");
     if (!name) return;
-    const res = await apiJson("/api/projects", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-    state.projects.unshift(res.project);
-    state.activeProjectId = res.project.id;
-    renderAll();
-    showToast("已新建项目");
+    try {
+      const res = await apiJson("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      state.projects.unshift(res.project);
+      state.activeProjectId = res.project.id;
+      renderAll();
+      showToast("已新建项目");
+    } catch (e) {
+      showToast(e.message, "err");
+    }
   });
 
   $("btnDelProject").addEventListener("click", async () => {
     const proj = activeProject();
-    if (!proj || !confirm(`确定删除项目「${proj.name}」及其全部素材吗？`)) return;
-    await apiJson(`/api/projects/${proj.id}`, { method: "DELETE" });
-    await loadProjects();
-    showToast("已删除项目");
+    if (!proj || !confirm(`将项目「${proj.name}」及其素材移入回收区？`)) return;
+    try {
+      await apiJson(`/api/projects/${proj.id}`, { method: "DELETE" });
+      await loadProjects();
+      showToast("已移入回收区");
+    } catch (e) {
+      showToast(e.message, "err");
+    }
+  });
+
+  $("btnRestoreProject").addEventListener("click", async () => {
+    if (!confirm("恢复最近一次删除的项目及其素材？")) return;
+    try {
+      const res = await apiJson("/api/projects/restore", { method: "POST" });
+      await loadProjects();
+      showToast(res.count ? `已恢复 ${res.count} 个项目` : "暂无可恢复的项目");
+    } catch (e) {
+      showToast(e.message, "err");
+    }
   });
 
   $("quickUploadInput").addEventListener("change", (e) => { uploadFiles(e.target.files); e.target.value = ""; });
@@ -1147,11 +1199,11 @@ function bindEvents() {
       box.classList.remove("hidden");
       box.innerHTML = `
         <div><strong>✅ 剪映草稿生成成功！</strong></div>
-        <div>草稿名称：<code>${r.draft_name}</code></div>
-        <div>草稿路径：<code>${r.draft_dir}</code></div>
+        <div>草稿名称：<code>${html(r.draft_name)}</code></div>
+        <div>草稿路径：<code>${html(r.draft_dir)}</code></div>
         <div>轨道统计：${r.panel_count} 张分镜 · ${r.audio_count} 条配音 · ${r.subtitle_count} 条字幕 · 总时长 <strong>${r.total_duration} 秒</strong></div>
         <div style="margin-top:10px;">
-          <button class="btn btn-sm btn-secondary" onclick="openFolder(${JSON.stringify(r.draft_dir)})">在资源管理器中打开草稿目录</button>
+          <button class="btn btn-sm btn-secondary" onclick="openFolder(${html(JSON.stringify(r.draft_dir))})">在资源管理器中打开草稿目录</button>
         </div>
       `;
       showToast("剪映草稿已生成，直接打开剪映即可看到！");
@@ -1177,6 +1229,7 @@ function bindEvents() {
         }),
       });
       await loadStatus();
+      await loadProjects();
       showToast("配置已保存并生效");
     } catch (e) {
       showToast(e.message, "err");

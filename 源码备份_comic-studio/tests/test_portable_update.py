@@ -480,10 +480,13 @@ class Fixture { static void Main() {
             mode = args[2]
             output = ""
             if mode == "view" and not created:
-                return subprocess.CompletedProcess(args, 1, "")
+                return subprocess.CompletedProcess(args, 1, "", "release not found")
             if mode == "view":
-                assets = [{"name":p.name, "size":p.stat().st_size} for p in remote.iterdir()]
-                output = json.dumps(dict(isDraft=not published, isPrerelease=False, tagName=tag, body=notes, assets=assets))
+                assets = [dict(name=p.name, size=p.stat().st_size, id=[f.name for f in files].index(p.name)+1, state="uploaded",
+                               digest="sha256:" + u.digest(p), updatedAt="2026-01-01T00:00:00Z")
+                          for p in remote.iterdir()]
+                output = json.dumps(dict(databaseId=123, isDraft=not published, isPrerelease=False,
+                                         tagName=tag, body=notes, assets=assets))
             elif mode == "create":
                 self.assertIn("--draft", args)
                 created.append(True)

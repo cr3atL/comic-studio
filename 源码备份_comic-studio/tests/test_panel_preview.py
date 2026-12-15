@@ -72,6 +72,17 @@ class PanelPreviewTests(unittest.TestCase):
         if errors:
             raise errors[0]
 
+    def test_capture_after_archive_does_not_recreate_hidden_project(self):
+        from engines.project_store import archive_projects
+        from PyQt6.QtGui import QPixmap
+        pixmap = QPixmap(str(self.first_file))
+        archive_projects(self.directory.parent, [self.directory.name])
+        with patch("desktop.storyboard_pane.QMessageBox.critical") as error:
+            self.board.receive_screenshot(pixmap)
+            self.assertIsNone(self.board._save_preview_snip(self.first, pixmap, insert=False, parent=self.board))
+            self.assertEqual(error.call_count, 2)
+        self.assertFalse(self.directory.exists())
+
     def test_thumbnail_zoom_pan_and_keyboard_comparison(self):
         def check(dialog):
             self.assertEqual(self.board.selected_panel_id, self.first)

@@ -15,21 +15,31 @@ LOGGER = logging.getLogger("comicstudio")
 _CRASH_FILE = None
 _LOG_DIR = None
 
+_HEADER = re.compile(r"(?im)(\b(?:set-cookie|cookie|proxy-authorization|authorization)\s*:\s*)[^\r\n]+")
 _SECRET = re.compile(
-    r"""(?i)(\b(?:authorization|api[ _-]?key|access[ _-]?token|token|cookie|password)\b["']?\s*[:=]\s*)"""
-    r"""(?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&}]+)"""
+    r"""(?i)(\b(?:[\w-]+[_-])?(?:authorization|api[ _-]?key|key|(?:access|refresh|id)[ _-]?token|"""
+    r"""token|cookie|password|secret|session[ _-]?id|signature)\b["']?\s*[:=]\s*)"""
+    r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:Bearer|Basic)\s+)?[^\s,;&}]+)"""
 )
-_URL = re.compile(r"https?://[^\s<>\"']+")
+_CREDENTIAL = re.compile(r"(?i)\b(?:(?:Bearer|Basic)\s+[\w._~+/=-]+|(?:sk-|gh[pousr]_|github_pat_|AIza)[\w-]{12,})")
+_URL = re.compile(r"(?i)https?://[^\s<>\"']+")
+_INLINE_IMAGE = re.compile(r"(?i)data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+")
+
+
+def redact(text):
+    text = _HEADER.sub(r"\1[redacted]", text)
+    text = _URL.sub(lambda match: re.sub(
+        r"(://)[^/?#]*@", r"\1[redacted]@",
+        re.split(r"[?#]", match.group(), maxsplit=1)[0]
+    ), text)
+    text = _INLINE_IMAGE.sub("[image]", text)
+    text = _SECRET.sub(r"\1[redacted]", text)
+    return _CREDENTIAL.sub("[redacted]", text)
 
 
 class _SafeFormatter(logging.Formatter):
     def format(self, record):
-        text = super().format(record)
-        text = _URL.sub(lambda match: re.sub(
-            r"(://)[^/?#]*@", r"\1[redacted]@",
-            re.split(r"[?#]", match.group(), maxsplit=1)[0]
-        ), text)
-        return _SECRET.sub(r"\1[redacted]", text)
+        return redact(super().format(record))
 
 
 def initialize(app_dir, debug=False):

@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from comicstudio_version import APP_VERSION
-from config import BASE_DIR, IS_FROZEN, load_settings, save_settings
+from config import BASE_DIR, IS_FROZEN, ensure_projects_root, load_settings, save_settings
 from desktop.ui_icons import make_icon, make_pixmap
 from engines.project_store import (
     archive_projects, create_project, list_projects, project_edit_time, rename_episode,
@@ -29,6 +29,7 @@ QFrame#sidebar, QDialog, QWidget#episodeList {background: #212528;}
 QFrame#sidebar {border: 0; border-right: 1px solid #384044;}
 QWidget {color: #F1F5F2; font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 14px;}
 QLabel {background: transparent; border: 0;}
+QPlainTextEdit, QTextEdit {background: #1B1E21; color: #F1F5F2; border: 1px solid #424B50;}
 QLabel#brandText, QLabel#episodeTitle {font-size: 22px; font-weight: bold;}
 QLabel#libraryTitle {font-size: 31px; font-weight: bold;}
 QLabel#cardTitle {font-size: 19px; font-weight: bold;}
@@ -71,6 +72,11 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height: 0;}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {background: transparent;}
 QToolTip {background: #2A3033; color: #F1F5F2; border: 1px solid #65746F; padding: 4px;}
 """
+
+
+def _require_library(projects_root):
+    if not Path(projects_root).is_dir():
+        raise FileNotFoundError(f"作品库不可用，请重新连接磁盘。\n{projects_root}")
 
 
 def _modified(project):
@@ -339,6 +345,7 @@ class _EpisodePickerDialog(QDialog):
         self.setStyleSheet("QDialog#episodeDialog {border: 1px solid #788883; border-radius: 7px;}")
         self.setWindowTitle(series_name)
         self.series_name, self.episodes, self.projects_root = series_name, list(episodes), projects_root
+        self._revisions = getattr(parent, "_revisions", None)
         self.chosen_pid = None
         self.changed = False
         root = QVBoxLayout(self)
@@ -430,8 +437,9 @@ class _EpisodePickerDialog(QDialog):
         name = _episode_name(self, self.series_name, self.episodes)
         if name:
             try:
-                ep = create_project(self.projects_root, name, self.series_name)
-            except OSError as exc:
+                _require_library(self.projects_root)
+                ep = create_project(self.projects_root, name, self.series_name, require_existing=True)
+            except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "无法创建分集", str(exc))
                 return
             self.changed = True
@@ -442,7 +450,7 @@ class _EpisodePickerDialog(QDialog):
         if not name or name == ep["name"]:
             return
         try:
-            updated = rename_episode(self.projects_root, ep["id"], ep["name"], name)
+            updated = rename_episode(self.projects_root, ep["id"], ep["name"], name, revisions=self._revisions)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "重命名失败", str(exc))
             return
@@ -455,7 +463,8 @@ class _EpisodePickerDialog(QDialog):
         if not _confirm_archive(self, "移除分集", f"将分集「{ep['name']}」移入已删除？可在大厅恢复。"):
             return
         try:
-            archive_projects(self.projects_root, [ep["id"]])
+            _require_library(self.projects_root)
+            archive_projects(self.projects_root, [ep["id"]], expected_revisions=self._revisions)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "无法移除分集", str(exc))
             return
@@ -479,13 +488,15 @@ class LobbyPane(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.cfg = load_settings()
-        self.projects_root = os.path.join(self.cfg["data_dir"], "projects")
-        os.makedirs(self.projects_root, exist_ok=True)
+        self.projects_root = ensure_projects_root(self.cfg["data_dir"])
         self._series_map = {}
+        self._failures = {}
+        self._revisions = {}
         self.cards = {}
         self._visible_names = []
         self._grid_signature = None
         self._can_install = False
+        self._backup_dialog = None
         self.setObjectName("lobbyRoot")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setStyleSheet(LOBBY_STYLE)
@@ -518,6 +529,9 @@ class LobbyPane(QWidget):
             ("图像处理", self._standalone_desensitize),
             ("翻译设置", self._open_translator_settings),
             ("剪映草稿目录", self._configure_jianying_dir),
+            ("备份与恢复", self._open_backup),
+            ("选择作品库", self._choose_library),
+            ("组件检查", self._open_tool_health),
             ("文案与改稿指南", self._open_writing_guide),
         ))
         nav.addWidget(self.tools_button)
@@ -528,6 +542,10 @@ class LobbyPane(QWidget):
         self.update_status.setWordWrap(True)
         self.update_status.hide()
         nav.addWidget(self.update_status)
+        self.download_button = _Button("前往正式发布页", role="link", action=self._open_releases)
+        self.download_button.setFixedHeight(28)
+        self.download_button.hide()
+        nav.addWidget(self.download_button)
         self.update_button = _Button("检查更新", icon="refresh", role="nav", action=self._update_clicked)
         nav.addWidget(self.update_button)
         foot = QHBoxLayout()
@@ -548,6 +566,9 @@ class LobbyPane(QWidget):
         header = QHBoxLayout()
         header.setSpacing(12)
         header.addWidget(_label("作品库", "libraryTitle"), 1)
+        self.failure_button = _Button("", role="link", action=self._show_failures)
+        self.failure_button.hide()
+        header.addWidget(self.failure_button)
         header.addWidget(_Button("导入交接包", action=self._import_handoff))
         self.new_button = _Button("新建作品", role="primary", icon="plus", action=self.create_new_series_dialog)
         header.addWidget(self.new_button)
@@ -616,9 +637,35 @@ class LobbyPane(QWidget):
         self.refresh_projects()
         self.scroll.verticalScrollBar().setValue(0)
 
+    def _open_tool_health(self):
+        from desktop.tool_health_dialog import ToolHealthDialog
+        from desktop.tool_packages import install_component, rollback_component
+        ToolHealthDialog(self, install=install_component, rollback=rollback_component).exec()
+        self.cfg = load_settings()
+
+    def _show_failures(self):
+        box = QMessageBox(QMessageBox.Icon.Warning, "工程读取失败",
+                          f"{len(self._failures)} 个工程无法读取。原文件已保留。", parent=self)
+        box.setDetailedText("\n".join(f"{pid}  {reason}" for pid, reason in self._failures.items()))
+        box.addButton("刷新", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.buttonRole(box.clickedButton()) == QMessageBox.ButtonRole.AcceptRole:
+            self.refresh_projects()
+
     def refresh_projects(self):
         by_series = {}
-        for ep in list_projects(self.projects_root):
+        try:
+            failures, revisions = {}, {}
+            projects = list_projects(self.projects_root, failures=failures, revisions=revisions)
+            self._failures, self._revisions = failures, revisions
+            self.failure_button.setText(f"{len(failures)} 个工程无法读取")
+            self.failure_button.setVisible(bool(failures))
+        except (OSError, ValueError) as exc:
+            # A removable drive can disconnect after the lobby was opened.
+            QMessageBox.warning(self, "作品库不可用", f"请重新连接磁盘后刷新作品库。\n{exc}")
+            return
+        for ep in projects:
             name = (ep.get("series") or ep["name"]).strip() or "未命名作品"
             by_series.setdefault(name, []).append(ep)
         self._series_map = by_series
@@ -643,7 +690,8 @@ class LobbyPane(QWidget):
         found = bool(self._visible_names)
         self.pages.setCurrentIndex(0 if found else 1)
         if not found:
-            self.empty_label.setText("没有匹配的作品或分集" if query else "作品库为空")
+            empty = "暂无可读取的作品" if self._failures else "作品库为空"
+            self.empty_label.setText("没有匹配的作品或分集" if query else empty)
             self.empty_action.setText("清除搜索" if query else "新建作品")
             self.empty_action.setProperty("role", "secondary" if query else "primary")
             self.empty_action.style().polish(self.empty_action)
@@ -683,6 +731,31 @@ class LobbyPane(QWidget):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(self.cfg["data_dir"])):
             QMessageBox.warning(self, "无法打开数据目录", self.cfg["data_dir"])
 
+    @property
+    def backup_running(self):
+        return self._backup_dialog is not None and self._backup_dialog.running
+
+    def _open_backup(self):
+        from desktop.backup_dialog import BackupDialog
+        dialog = self._backup_dialog = BackupDialog(self.cfg["data_dir"], self)
+        try:
+            dialog.exec()
+        finally:
+            self._backup_dialog = None
+            dialog.deleteLater()
+
+    def _choose_library(self):
+        from desktop.data_location import choose_data_location
+        choose_data_location(self, self.cfg["data_dir"])
+
+    def show_release_download(self):
+        self.download_button.show()
+
+    def _open_releases(self):
+        from portable_update import RELEASES_URL
+        if not QDesktopServices.openUrl(QUrl(RELEASES_URL)):
+            QMessageBox.warning(self, "无法打开正式发布页", RELEASES_URL)
+
     def _open_writing_guide(self):
         directory = "_internal" if IS_FROZEN else "docs"
         guide = Path(BASE_DIR) / directory / "writing" / "index.html"
@@ -712,6 +785,8 @@ class LobbyPane(QWidget):
         self.update_button.setIcon(make_icon("refresh", "#14251E" if self._can_install else MUTED, 18))
         self.update_button.style().polish(self.update_button)
         self.update_button.setEnabled(not busy)
+        self.download_button.hide()
+        self.update_status.setToolTip(text)
         self.update_status.setText(text if text != label else "")
         self.update_status.setVisible(bool(self.update_status.text()))
         self.notes_button.setVisible(has_notes)
@@ -720,8 +795,9 @@ class LobbyPane(QWidget):
 
     def _create_and_open(self, name, series_name):
         try:
-            proj = create_project(self.projects_root, name, series_name)
-        except OSError as exc:
+            _require_library(self.projects_root)
+            proj = create_project(self.projects_root, name, series_name, require_existing=True)
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "无法创建工程", str(exc))
             return
         self.refresh_projects()
@@ -790,7 +866,8 @@ class LobbyPane(QWidget):
                                 f"将「{series_name}」共 {len(eps)} 集移入已删除？图片、音频和编辑历史可一起恢复。"):
             return
         try:
-            archive_projects(self.projects_root, [ep["id"] for ep in eps])
+            _require_library(self.projects_root)
+            archive_projects(self.projects_root, [ep["id"] for ep in eps], expected_revisions=self._revisions)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "无法移除作品", str(exc))
         else:
@@ -799,6 +876,7 @@ class LobbyPane(QWidget):
 
     def _restore_deleted(self):
         try:
+            _require_library(self.projects_root)
             count = restore_latest(self.projects_root)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "无法恢复作品", str(exc))
@@ -812,12 +890,14 @@ class LobbyPane(QWidget):
         if not path:
             return
         try:
+            _require_library(self.projects_root)
             proj = import_handoff_zip(path, self.projects_root)
             self.refresh_projects()
             self.open_project_requested.emit(proj["id"])
             self.status_message.emit(f"已导入项目「{proj['name']}」")
         except Exception as e:
-            QMessageBox.critical(self, "导入失败", str(e))
+            from desktop.handoff_dialog import show_handoff_error
+            show_handoff_error(self, "导入失败", e)
 
     def _standalone_audio_trim(self):
         from engines.audio_trim import trim_audio_breath_pauses
@@ -897,17 +977,29 @@ class LobbyPane(QWidget):
     def _open_translator_settings(self):
         from desktop.translator_dialog import TranslatorSettingsDialog
         from engines.manhwa_translator import load_translator_config, save_translator_config
-        cur = load_translator_config(self.cfg["data_dir"])
-        dlg = TranslatorSettingsDialog(cur, self.window())
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            save_translator_config(self.cfg["data_dir"], dlg.build_config())
-            self.translator_settings_changed.emit()
-            self.status_message.emit("已保存漫创看翻翻译引擎配置")
-        dlg.deleteLater()
+        try:
+            _require_library(self.projects_root)
+            cur = load_translator_config(self.cfg["data_dir"])
+            dlg = TranslatorSettingsDialog(cur, self.window())
+            try:
+                if dlg.exec() == QDialog.DialogCode.Accepted:
+                    _require_library(self.projects_root)
+                    save_translator_config(self.cfg["data_dir"], dlg.build_config())
+                    self.translator_settings_changed.emit()
+                    self.status_message.emit("已保存漫创看翻翻译引擎配置")
+            finally:
+                dlg.deleteLater()
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "翻译设置不可用", str(exc))
 
     def _configure_jianying_dir(self):
         cur = self.cfg.get("jianying_drafts_dir") or ""
         new_dir = QFileDialog.getExistingDirectory(self, "选择剪映 PC 草稿目录（JianyingPro Drafts）", cur)
         if new_dir:
-            self.cfg = save_settings({"jianying_drafts_dir": new_dir})
+            try:
+                _require_library(self.projects_root)
+                self.cfg = save_settings({"jianying_drafts_dir": new_dir})
+            except (ValueError, OSError) as exc:
+                QMessageBox.warning(self, "无法保存剪映草稿目录", str(exc))
+                return
             self.status_message.emit(f"剪映草稿目录已更新为：{new_dir}")

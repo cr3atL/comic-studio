@@ -42,6 +42,11 @@ class StoryboardCleanupTests(unittest.TestCase):
         write_json_atomic(self.file, doc)
         self.enterContext(patch("desktop.storyboard_pane.load_settings",
                                 return_value={**DEFAULT_SETTINGS, "data_dir": str(root)}))
+        # The source-only checkout omits ONNX weights. These two solid rectangles
+        # have no text. Keep real detection in the portable integration run.
+        from engines.local_ocr import LocalComicOCR
+        if not LocalComicOCR().is_ready():
+            self.enterContext(patch.object(LocalComicOCR, "_detect_window", return_value=[]))
         self.board = StoryboardPane()
         self.addCleanup(self.close_board)
         self.confirm = self.enterContext(patch.object(QMessageBox, "question",

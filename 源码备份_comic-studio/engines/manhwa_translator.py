@@ -5,6 +5,7 @@ import json
 import time
 import shutil
 import base64
+import http.client
 import subprocess
 import urllib.request
 import urllib.error
@@ -216,14 +217,14 @@ def list_local_ollama_models(base_url="http://127.0.0.1:11434"):
     m = re.match(r"^(https?://[^/]+)", (base_url or "http://127.0.0.1:11434").strip())
     origin = m.group(1) if m else "http://127.0.0.1:11434"
     url = f"{origin}/api/tags"
-    req = urllib.request.Request(url, method="GET")
     try:
+        req = urllib.request.Request(url, method="GET")
         with urllib.request.urlopen(req, timeout=3.5) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="ignore"))
         models = [item.get("name", "") for item in (data.get("models") or []) if item.get("name")]
         return True, models, ""
-    except Exception as e:
-        return False, [], str(e)
+    except Exception:
+        return False, [], "无法读取本机 Ollama 模型列表，请检查服务地址和运行状态。"
 
 
 def is_image_mostly_blank(pil_img):
@@ -358,7 +359,7 @@ def _extract_json_payload(raw_text):
         except Exception:
             pass
 
-    raise ValueError(f"模型未返回有效 JSON 格式，原始输出片段：{text[:220]}")
+    raise ValueError("模型未返回有效 JSON，请检查模型和接口类型。")
 
 
 def _normalize_coord_val(v, img_dim, expect_pixels=False):
@@ -459,20 +460,20 @@ def _http_post_json(url, payload, headers=None, timeout=45):
     hdrs = {"Content-Type": "application/json", "Accept": "application/json"}
     if headers:
         hdrs.update(headers)
-    req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
     try:
+        req = urllib.request.Request(url, data=body, headers=hdrs, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw)
     except urllib.error.HTTPError as e:
-        err_body = ""
-        try:
-            err_body = e.read().decode("utf-8", errors="replace")[:400]
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code} 错误：{err_body or e.reason}") from e
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"网络连接失败：{e.reason}") from e
+        e.close()
+        hint = {401: "请检查 API Key", 403: "请检查接口权限", 404: "请检查接口地址与模型名称",
+                429: "请求过于频繁，请稍后重试"}.get(e.code, "请检查服务状态和请求设置")
+        raise RuntimeError(f"翻译请求失败（HTTP {e.code}），{hint}。") from None
+    except (OSError, http.client.HTTPException):
+        raise RuntimeError("翻译服务连接失败，请检查网络与服务地址。") from None
+    except (TypeError, ValueError):
+        raise RuntimeError("翻译接口或响应格式无效，请检查配置。") from None
 
 
 _TEXT_BATCH_LIMIT = 10
@@ -571,7 +572,7 @@ def translate_texts_batch_fast(texts, cfg, context_lines=None):
             resp = _http_post_json(base_url, req_body, headers=headers, timeout=timeout)
             choices = resp.get("choices") or []
             if not choices:
-                raise RuntimeError(f"模型未返回有效结果：{str(resp)[:260]}")
+                raise RuntimeError("模型未返回有效结果，请检查模型和接口类型。")
             msg = choices[0].get("message") or {}
             content = msg.get("content")
             raw_text = "".join(str(c.get("text") or "") for c in content if isinstance(c, dict)) if isinstance(content, list) else str(content or "")
@@ -937,7 +938,7 @@ def translate_manhwa_image(pil_img, cfg, context_lines=None):
         resp = _http_post_json(endpoint, req_body, timeout=timeout)
         cands = resp.get("candidates") or []
         if not cands:
-            raise RuntimeError(f"Gemini 未返回候选结果：{str(resp)[:260]}")
+            raise RuntimeError("Gemini 未返回候选结果，请检查模型和请求内容。")
         parts = ((cands[0].get("content") or {}).get("parts")) or []
         raw_text = "".join(str(p.get("text") or "") for p in parts)
     else:
@@ -977,7 +978,7 @@ def translate_manhwa_image(pil_img, cfg, context_lines=None):
         resp = _http_post_json(endpoint, req_body, headers=headers, timeout=timeout)
         choices = resp.get("choices") or []
         if not choices:
-            raise RuntimeError(f"模型未返回有效结果：{str(resp)[:260]}")
+            raise RuntimeError("模型未返回有效结果，请检查模型和接口类型。")
         msg = choices[0].get("message") or {}
         content = msg.get("content")
         if isinstance(content, list):

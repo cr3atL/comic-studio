@@ -1,7 +1,6 @@
 import numpy as np
 from PIL import Image
 from PyQt6.QtCore import QEvent, Qt, pyqtSignal
-from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
     QDialog,
     QVBoxLayout,
@@ -12,20 +11,14 @@ from PyQt6.QtWidgets import (
     QWidget,
     QGridLayout,
     QFrame,
+    QMessageBox,
 )
 
+from desktop.shot_editor import ShotEditorDialog, thumbnail
 from desktop.tool_dialog_theme import ToolCheckBox, ToolComboBox, apply_tool_theme, set_state
 from diagnostics import LOGGER
 from engines.slicer import SENSITIVITY_PRESETS, slice_long_comic_array
-
-
-def pil_to_qpixmap(pil_img):
-    """零临时文件将 PIL.Image (RGB) 转为 QPixmap。"""
-    rgb = pil_img.convert("RGB")
-    w, h = rgb.size
-    data = rgb.tobytes("raw", "RGB")
-    qimg = QImage(data, w, h, w * 3, QImage.Format.Format_RGB888)
-    return QPixmap.fromImage(qimg.copy())
+from engines.shot_candidates import ASPECTS, FULL, analyze_shot, frame_suggestions, normalized, pixel_box, work_image
 
 
 class _ZoomPreviewDialog(QDialog):
@@ -40,9 +33,7 @@ class _ZoomPreviewDialog(QDialog):
         sc.viewport().setObjectName("imageViewport")
         lbl = QLabel()
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pm = pil_to_qpixmap(pil_img)
-        if pm.width() > 740:
-            pm = pm.scaledToWidth(740, Qt.TransformationMode.SmoothTransformation)
+        pm = thumbnail(pil_img, min(740, pil_img.width), min(8192, pil_img.height))
         lbl.setObjectName("previewImage")
         lbl.setPixmap(pm)
         sc.setWidget(lbl)
@@ -57,13 +48,14 @@ class _PanelCard(QFrame):
     merge_prev_requested = pyqtSignal(int)
     split_requested = pyqtSignal(int)
     preview_requested = pyqtSignal(int)
+    edit_requested = pyqtSignal(int)
 
     def __init__(self, index, item, checked, parent=None):
         super().__init__(parent)
         self.index = index
         self.checked = checked
         self.setObjectName("panelCard")
-        self.setFixedWidth(240)
+        self.setFixedWidth(236)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         lay = QVBoxLayout(self)
@@ -72,7 +64,7 @@ class _PanelCard(QFrame):
 
         top = QHBoxLayout()
         top.setSpacing(4)
-        self.chk = ToolCheckBox(f"#{index + 1:02d}")
+        self.chk = ToolCheckBox(item["number_label"])
         self.chk.setChecked(checked)
         self.chk.setAccessibleName(f"选择第 {index + 1} 格")
         self.chk.toggled.connect(self._on_chk_toggled)
@@ -83,8 +75,12 @@ class _PanelCard(QFrame):
         top.addWidget(dim)
         top.addStretch()
 
-        if item.get("tag"):
-            tag = QLabel(item["tag"])
+        analysis = item["analysis"]
+        tag_text = item.get("tag") or ("已取景" if item["manual"] else "长格" if analysis["long"] else "")
+        if tag_text:
+            tag = QLabel()
+            tag.setText(tag.fontMetrics().elidedText(tag_text, Qt.TextElideMode.ElideRight, 70))
+            tag.setToolTip(tag_text)
             tag.setProperty("state", "warning")
             top.addWidget(tag)
         lay.addLayout(top)
@@ -93,11 +89,26 @@ class _PanelCard(QFrame):
         self.lbl_img.setFixedSize(218, 178)
         self.lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_img.setObjectName("previewImage")
-        pm = pil_to_qpixmap(item["image"])
-        self.lbl_img.setPixmap(
-            pm.scaled(214, 174, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        )
+        if "_thumb" not in item:
+            item["_thumb"] = thumbnail(item["image"], 214, 174, item["crop"])
+        self.lbl_img.setPixmap(item["_thumb"])
         lay.addWidget(self.lbl_img, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        framing = QHBoxLayout()
+        subjects = sum(r["kind"] == "subject" and r["confidence"] >= .63 for r in analysis["regions"])
+        hints = list(analysis["warnings"])
+        if subjects and "疑似连续动作" not in hints:
+            hints.insert(0, "多主体" if subjects > 1 else "单主体")
+        hint = QLabel()
+        hint.setObjectName("muted")
+        hint.setToolTip(" · ".join(hints))
+        hint.setText(hint.fontMetrics().elidedText(hint.toolTip(), Qt.TextElideMode.ElideRight, 106))
+        framing.addWidget(hint, 1)
+        self.edit = QPushButton("取景 / 拆镜")
+        self.edit.setAccessibleName(f"{item['number_label']} 取景与拆镜")
+        self.edit.clicked.connect(lambda: self.edit_requested.emit(self.index))
+        framing.addWidget(self.edit)
+        lay.addLayout(framing)
 
         acts = QHBoxLayout()
         acts.setSpacing(4)
@@ -157,10 +168,13 @@ class SliceReviewDialog(QDialog):
     """
 
     def __init__(self, stitched_pil, initial_sensitivity="standard", chapter_title="", parent=None,
-                 *, initial_panels=None, import_batch=None):
+                 *, initial_panels=None, import_batch=None, initial_aspect="4:3", auto_trim_sides=True):
         super().__init__(parent)
         self._import_batch = import_batch
-        image = stitched_pil.convert("RGB") if isinstance(stitched_pil, Image.Image) else stitched_pil
+        self._auto_trim_sides = auto_trim_sides
+        self._undo = []
+        image = (stitched_pil.convert("RGB") if isinstance(stitched_pil, Image.Image)
+                 and stitched_pil.mode != "RGB" else stitched_pil)
         self.stitched_arr = np.asarray(image, dtype=np.uint8)
         self.panels = []
         self.selected_flags = []
@@ -215,7 +229,14 @@ class SliceReviewDialog(QDialog):
         self.lbl_summary = QLabel()
         self.lbl_summary.setWordWrap(True)
         self.lbl_summary.setObjectName("muted")
-        selection.addWidget(self.lbl_summary, 1)
+        self.aspect = ToolComboBox()
+        self.aspect.addItems(ASPECTS)
+        self.aspect.setAccessibleName("目标画幅")
+        self.aspect.setCurrentText(initial_aspect)
+        self.aspect.currentTextChanged.connect(self._change_aspect)
+        selection.addWidget(QLabel("目标画幅"))
+        selection.addWidget(self.aspect)
+        selection.addStretch()
         for button in (btn_all, btn_rec, btn_none):
             selection.addWidget(button)
         root.addLayout(selection)
@@ -226,8 +247,8 @@ class SliceReviewDialog(QDialog):
         self.grid_wrap = QWidget()
         self.grid_wrap.setObjectName("toolBody")
         self.grid_lay = QGridLayout(self.grid_wrap)
-        self.grid_lay.setContentsMargins(10, 10, 10, 10)
-        self.grid_lay.setSpacing(10)
+        self.grid_lay.setContentsMargins(8, 8, 8, 8)
+        self.grid_lay.setSpacing(8)
         self.grid_lay.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.scroll.setWidget(self.grid_wrap)
         root.addWidget(self.scroll, 1)
@@ -236,7 +257,12 @@ class SliceReviewDialog(QDialog):
 
         # 底部按钮栏
         bot = QHBoxLayout()
-        bot.addStretch()
+        bot.addWidget(self.lbl_summary, 1)
+        self.btn_undo = QPushButton("撤销")
+        self.btn_undo.setShortcut("Ctrl+Z")
+        self.btn_undo.setToolTip("撤销上一次取景、合并或对拆（Ctrl+Z）")
+        self.btn_undo.clicked.connect(self._undo_edit)
+        bot.addWidget(self.btn_undo)
         btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
 
@@ -254,19 +280,38 @@ class SliceReviewDialog(QDialog):
             self._set_panels(initial_panels)
 
     def _run_slice(self):
+        if self._undo and QMessageBox.question(
+            self, "重新切分", "重新切分会清除本次取景和手动拆合。继续吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
         sens = self.cmb_sens.currentData() or "standard"
         sbs = self.chk_sbs.isChecked()
         self._set_panels(slice_long_comic_array(
             self.stitched_arr,
             sensitivity=sens,
             split_side_by_side=sbs,
-            auto_trim_sides=True,
+            auto_trim_sides=self._auto_trim_sides,
         ))
 
     def _set_panels(self, panels):
-        self.panels = panels
+        self._undo.clear()
+        self.panels = [dict(p, number=i, crop=FULL, manual=False) for i, p in enumerate(panels, 1)]
         self.selected_flags = [bool(p.get("recommended", True)) for p in self.panels]
         LOGGER.info("Slice review prepared; panels=%d recommended=%d", len(panels), sum(self.selected_flags))
+        self._change_aspect()
+
+    def _change_aspect(self):
+        cache = {}
+        aspect = self.aspect.currentText()
+        for item in self.panels:
+            key = id(item["image"])
+            if key not in cache:
+                known = item.get("analysis")
+                cache[key] = (frame_suggestions(item["image"], aspect, known["regions"], known["warnings"])
+                              if known else analyze_shot(item["image"], aspect))
+            item["analysis"] = cache[key]
         self._rebuild_grid()
 
     def _rebuild_grid(self):
@@ -277,15 +322,22 @@ class SliceReviewDialog(QDialog):
                 w.deleteLater()
         self.cards = []
 
+        counts = {}
         for idx, item in enumerate(self.panels):
+            number = item["number"]
+            counts[number] = counts.get(number, 0) + 1
+            suffix = f".{counts[number]}" if counts[number] > 1 else ""
+            item["number_label"] = f"#{number:02d}{suffix}"
             card = _PanelCard(idx, item, self.selected_flags[idx], self.grid_wrap)
             card.toggled.connect(self._on_card_toggled)
             card.merge_prev_requested.connect(self._merge_with_prev)
             card.split_requested.connect(self._split_panel)
             card.preview_requested.connect(self._preview_panel)
+            card.edit_requested.connect(self._edit_panel)
             self.cards.append(card)
 
         self._layout_cards(force=True)
+        self.btn_undo.setEnabled(bool(self._undo))
         self._refresh_counts()
 
     def eventFilter(self, obj, event):
@@ -323,61 +375,91 @@ class SliceReviewDialog(QDialog):
                 self.cards[i].set_checked_silent(val)
         self._refresh_counts()
 
-    def _merge_with_prev(self, idx):
-        if idx <= 0 or idx >= len(self.panels):
-            return
-        a = self.panels[idx - 1]["image"].convert("RGB")
-        b = self.panels[idx]["image"].convert("RGB")
-        w = max(a.width, b.width)
-        canvas = Image.new("RGB", (w, a.height + b.height), (255, 255, 255))
-        canvas.paste(a, ((w - a.width) // 2, 0))
-        canvas.paste(b, ((w - b.width) // 2, a.height))
-        merged = {
-            "image": canvas,
-            "width": canvas.width,
-            "height": canvas.height,
-            "y1": self.panels[idx - 1].get("y1", 0),
-            "y2": self.panels[idx].get("y2", 0),
-            "recommended": True,
-            "tag": "已合并",
-        }
-        keep = self.selected_flags[idx - 1] or self.selected_flags[idx]
-        self.panels[idx - 1] = merged
-        self.selected_flags[idx - 1] = keep
-        self.panels.pop(idx)
-        self.selected_flags.pop(idx)
+    def _replace(self, idx, count, panels, flags):
+        # Snapshots reference shared immutable source pixels, not per-edit image copies.
+        self._undo.append((self.panels[:], self.selected_flags[:]))
+        self._undo = self._undo[-8:]
+        self.panels[idx:idx+count] = panels
+        self.selected_flags[idx:idx+count] = flags
         self._rebuild_grid()
+
+    def _undo_edit(self):
+        if self._undo:
+            self.panels, self.selected_flags = self._undo.pop()
+            self._change_aspect()
+
+    @staticmethod
+    def _frame(item, crop, tag="", manual=True):
+        left, top, right, bottom = pixel_box(crop, item["image"].size)
+        result = dict(item, crop=tuple(crop), width=right-left, height=bottom-top, tag=tag, manual=manual)
+        result.pop("_thumb", None)
+        return result
+
+    @staticmethod
+    def _visible(item):
+        image = item["image"]
+        return image if item["crop"] == FULL else image.crop(pixel_box(item["crop"], image.size))
+
+    def _edit_panel(self, idx):
+        item = self.panels[idx]
+        dialog = ShotEditorDialog(item, self.aspect.currentText(), self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.crops == [item["crop"]]:
+                return
+            edited = [self._frame(item, box, manual=box != FULL) for box in dialog.crops]
+            self._replace(idx, 1, edited, [self.selected_flags[idx]] * len(edited))
+        finally:
+            dialog.deleteLater()
+
+    def _merge_with_prev(self, idx):
+        if not 0 < idx < len(self.panels):
+            return
+        first, second = self.panels[idx-1:idx+1]
+        if first["image"] is second["image"]:
+            # Merge shots of the same drawing in original coordinates, without duplicating overlap.
+            l, t, r, b = zip(first["crop"], second["crop"])
+            union = (min(l), min(t), max(r), max(b))
+            merged = self._frame(first, union, "已合并", manual=union != FULL)
+        else:
+            a, b = self._visible(first), self._visible(second)
+            w = max(a.width, b.width)
+            canvas = Image.new("RGB", (w, a.height+b.height), "white")
+            canvas.paste(a, ((w-a.width)//2, 0))
+            canvas.paste(b, ((w-b.width)//2, a.height))
+            merged = dict(image=canvas, width=w, height=canvas.height, crop=FULL, manual=True,
+                          number=first["number"], recommended=True, tag="已合并",
+                          analysis=analyze_shot(canvas, self.aspect.currentText()))
+        self._replace(idx-1, 2, [merged], [any(self.selected_flags[idx-1:idx+1])])
 
     def _split_panel(self, idx):
-        if idx < 0 or idx >= len(self.panels):
+        if not 0 <= idx < len(self.panels):
             return
-        im = self.panels[idx]["image"].convert("RGB")
-        w, h = im.size
+        panel = self.panels[idx]
+        image = panel["image"]
+        l, t, r, b = pixel_box(panel["crop"], image.size)
+        h = b - t
         if h < 180:
             return
-        arr = np.asarray(im, dtype=np.uint8)
-        # 在中间 35%~65% 范围内寻找最安静的横向切分线
-        gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-        row_std = np.std(gray, axis=1)
-        row_edge = np.mean(np.abs(np.diff(gray, axis=1)), axis=1)
-        score = row_std + 2.0 * row_edge
-        lo, hi = int(h * 0.35), int(h * 0.65)
-        mid = lo + int(np.argmin(score[lo:hi])) if hi > lo else h // 2
-
-        top_im = Image.fromarray(arr[:mid, :], mode="RGB")
-        bot_im = Image.fromarray(arr[mid:, :], mode="RGB")
-        flag = self.selected_flags[idx]
-        p1 = {"image": top_im, "width": w, "height": top_im.height, "recommended": True, "tag": "拆分上"}
-        p2 = {"image": bot_im, "width": w, "height": bot_im.height, "recommended": True, "tag": "拆分下"}
-        self.panels[idx : idx + 1] = [p1, p2]
-        self.selected_flags[idx : idx + 1] = [flag, flag]
-        self._rebuild_grid()
+        # Only inspect the middle band, bounded even for a continuous tall panel.
+        lo, hi = t + round(.35*h), t + round(.65*h)
+        sample = image.resize((min(256, r-l), min(768, hi-lo)), Image.Resampling.BOX, box=(l, lo, r, hi))
+        gray = np.asarray(sample.convert("L"), dtype=np.float32)
+        score = gray.std(axis=1)
+        if gray.shape[1] > 1:
+            score += 2 * np.abs(np.diff(gray, axis=1)).mean(axis=1)
+        score += np.abs(np.linspace(-.01, .01, len(score)))
+        mid = lo + round((int(score.argmin()) + .5) * (hi-lo) / len(score))
+        top = self._frame(panel, normalized((l, t, r, mid), image.size), "拆分上")
+        bottom = self._frame(panel, normalized((l, mid, r, b), image.size), "拆分下")
+        self._replace(idx, 1, [top, bottom], [self.selected_flags[idx]] * 2)
 
     def _preview_panel(self, idx):
         if 0 <= idx < len(self.panels):
             p = self.panels[idx]
-            dlg = _ZoomPreviewDialog(f"第 #{idx + 1:02d} 格预览（{p['width']}×{p['height']}）", p["image"], self)
+            dlg = _ZoomPreviewDialog(f"原格 {p['number_label']} 预览（{p['width']}×{p['height']}）",
+                                     self._visible(p), self)
             dlg.exec()
+            dlg.deleteLater()
 
     def _refresh_counts(self):
         total = len(self.panels)
@@ -392,7 +474,8 @@ class SliceReviewDialog(QDialog):
 
     def _confirm_import(self):
         self.result_images = [
-            p["image"] for p, keep in zip(self.panels, self.selected_flags) if keep
+            work_image(p["image"], p["number"], p["analysis"], p["crop"], manual=p["manual"])
+            for p, keep in zip(self.panels, self.selected_flags) if keep
         ]
         if self.result_images and (self._import_batch is None or self._import_batch(self.result_images)):
             self.accept()

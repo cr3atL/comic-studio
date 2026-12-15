@@ -28,7 +28,7 @@ from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSlot
 from PyQt6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QProgressBar, QTextEdit, QVBoxLayout
 from comicstudio_version import APP_VERSION
 from config import BASE_DIR, write_json_atomic
-from portable_update import (APP, LAUNCHER, NO_WINDOW, REPO, STATE, GithubReleaseSource, UpdateError,
+from portable_update import (APP, LAUNCHER, NO_WINDOW, REPO, STATE, GithubReleaseSource, SourceUnavailable, UpdateError,
                              digest, external_launcher, preparation_lock, prepare, safe_path)
 
 
@@ -40,7 +40,7 @@ class UpdateController(QObject):
         self.busy, self.save_workspace, self.quit_app, self.browser_pids = busy, save_workspace, quit_app, browser_pids
         self.handoff_failed = handoff_failed
         self.root = Path(root or BASE_DIR).absolute()
-        self.source = source or GithubReleaseSource()
+        self.source = source or GithubReleaseSource(self.root / STATE / "release-cache.json")
         self.installable = (root is not None or (getattr(sys, "frozen", False) and
                             Path(sys.executable).name.lower() == APP.lower())) and (self.root / LAUNCHER).is_file()
         self.phase = "idle"
@@ -98,7 +98,8 @@ class UpdateController(QObject):
                 if data.resolve() != Path(state["dataDir"]).resolve():
                     raise UpdateError("新版打开的数据目录与更新前不一致。")
                 projects = Path(self.lobby.projects_root)
-                projects.mkdir(parents=True, exist_ok=True)
+                if not projects.is_dir():
+                    raise UpdateError("原项目目录不存在，无法确认更新。")
                 with os.scandir(projects) as rows:
                     next(rows, None)
                 with tempfile.TemporaryFile(dir=data):
@@ -175,6 +176,8 @@ class UpdateController(QObject):
         def work():
             try:
                 payload = function()
+            except SourceUnavailable as exc:
+                events.put(("unavailable", str(exc)))
             except Exception as exc:
                 # Transport exceptions sometimes contain a signed redirect URL.
                 payload = str(exc) if isinstance(exc, UpdateError) else "更新失败，请检查网络、目录权限或发布附件后重试。"
@@ -203,14 +206,20 @@ class UpdateController(QObject):
         if self.phase != "idle":
             return
         self.auto = auto
+        self.release = None
         if not auto or not self.last_result:
             self._status("正在检查更新")
         source = self.source
-        self._run("check", lambda: source.check(APP_VERSION))
+        options = {"auto": auto} if isinstance(source, GithubReleaseSource) else {}
+        self._run("check", lambda: source.check(APP_VERSION, **options))
 
     def _result(self, job, data):
         self.phase = "idle"
-        if job == "error":
+        if job == "unavailable":
+            reason = (self.last_result + "\n" if self.auto and self.last_result.startswith("更新失败") else "") + data
+            self._fail(reason)
+            getattr(self.lobby, "show_release_download", lambda: None)()
+        elif job == "error":
             self._fail(self.last_result if self.auto and self.last_result else data)
         elif job == "check":
             self.release, status = data

@@ -17,6 +17,7 @@ ASPECT_MAP = {
     "9:16": (1080, 1920),
     "16:9": (1920, 1080),
     "3:4": (1080, 1440),
+    "1:1": (1080, 1080),
 }
 
 _TEMPLATES_CACHE = None
@@ -63,8 +64,10 @@ def get_local_visual(kind, label):
 
 def transition_sides(asset, before, after, units_per_second):
     """Bound each side so neighboring transitions can share a short shot."""
-    half = round(asset["duration"] * units_per_second / 2)
-    return min(before // 2, half), min(after // 2, half), half
+    # Derive the second half from the same integer length to avoid overruns by one tick.
+    length = round(asset["duration"] * units_per_second)
+    half = round(length / 2)
+    return min(before // 2, half), min(after // 2, length - half), half
 
 
 def get_sfx_file_path(sfx_key):
@@ -192,7 +195,7 @@ def compute_panel_keyframes(iw, ih, duration, mode, aspect="4:3", fx=.5, fy=.45,
         dx,dy = (.20,0.) if mode=="fast_whip_x" else (0.,.20)
         poses = [pose(0.,scale,-dx,-dy),pose(min(.18,dur*.25),scale),pose(dur,scale,dx*.35,dy*.35)]
     first = poses[0]
-    tracks = [{"property_type": name,"points":[(p[0],p[idx]) for p in poses]}
+    tracks = [{"property_type": name,"points":[[p[0],p[idx]] for p in poses]}
               for name,idx in (("KFTypePositionX",2),("KFTypePositionY",3),("KFTypeScaleX",1),("KFTypeScaleY",1))
               if len(poses)>1]
     return dict(scale=first[1],tx=first[2],ty=first[3],keyframes=tracks)
@@ -252,6 +255,10 @@ def panel_motion(panel, iw, ih, duration, aspect, default_mode="auto_smart", spe
             tracks.append(dict(property_type=name, points=list(zip(times,vals.tolist()))))
         return panel.get("keyframe") or "default", dict(scale=defaults["KFTypeScaleX"],
                     tx=defaults["KFTypePositionX"],ty=defaults["KFTypePositionY"],keyframes=tracks)
+    from engines.direction_plan import motion_segments
+    saved = motion_segments(panel, iw, ih, duration, aspect)
+    if saved:
+        return saved[0]["mode"], saved[0]["motion"]
     fx,fy,_ = _panel_focus(panel,aspect)
     mode=panel.get("keyframe") or "default"
     if mode=="default":
@@ -379,7 +386,11 @@ _EMOTION_RULES = [
 
 
 def _analyze_script_mood(text, duration):
-    t = (text or "").strip()
+    # A warning, a comparison or a hypothetical action is not an impact.
+    import re
+    clauses = re.split(r"[。！？；，,\n]", (text or "").strip())
+    t = " ".join(c for c in clauses if not re.search(
+        r"别想|别再|没有|并未|并没|并不|不曾|没能|不许|不要|差点|险些|仿佛|犹如|好像|假如|如果|要是|想象", c))
     best = None
     best_score = 0
     local_rules = load_jianying_templates()["local_director_rules"]
@@ -409,6 +420,8 @@ def auto_direct_panels(
     enable_transitions=True,
     enable_sfx=True,
     progress_cb=None,
+    selected_ids=None,
+    preserve_manual=True,
 ):
     """
     一键智能编排整部漫剧的所有分镜（0 Token 纯本地运行）：
@@ -435,7 +448,17 @@ def auto_direct_panels(
         ip = p.get("image_path")
         if not ip or not os.path.isfile(ip):
             continue
-        p.pop("jianying_motion", None)
+        if selected_ids is not None and p["id"] not in selected_ids:
+            continue
+        if not preserve_manual:
+            for key in ("direction_locks", "jianying_motion", "subject_override"):
+                p.pop(key, None)
+        if p.get("jianying_motion") and preserve_manual:
+            stats["total"] += 1
+            if progress_cb:
+                progress_cb(stats["total"])
+            continue
+        p.pop("direction_plan", None)
 
         stats["total"] += 1
         dur = float(p.get("duration") or 3.5)
@@ -479,6 +502,9 @@ def auto_direct_panels(
             fy=fy,
             speed_scale=speed_scale,
         )
+
+        from engines.direction_plan import install_plan
+        install_plan(p, aspect, [dict(start=0., end=dur, mode=mode, motion=p["motion_plan"])])
 
         if enable_fx and "effect" not in locks:
             p["effect"] = "无"

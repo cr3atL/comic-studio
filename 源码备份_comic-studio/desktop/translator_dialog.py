@@ -1,4 +1,4 @@
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QDialog,
     QVBoxLayout,
@@ -9,7 +9,6 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QDialogButtonBox,
-    QFrame,
     QScrollArea,
     QSizePolicy,
     QWidget,
@@ -23,26 +22,7 @@ from engines.manhwa_translator import (
     ensure_local_ollama_running,
     get_preset_by_id,
     list_local_ollama_models,
-    make_korean_test_image,
-    translate_manhwa_image,
 )
-
-
-class _TestTranslateWorker(QThread):
-    finished_ok = pyqtSignal(dict)
-    failed = pyqtSignal(str)
-
-    def __init__(self, cfg):
-        super().__init__()
-        self.cfg = dict(cfg)
-
-    def run(self):
-        try:
-            test_img = make_korean_test_image()
-            res = translate_manhwa_image(test_img, self.cfg)
-            self.finished_ok.emit(res)
-        except Exception as e:
-            self.failed.emit(str(e))
 
 
 # Keep presentation copy separate from the saved engine IDs and endpoint defaults.
@@ -63,7 +43,6 @@ class TranslatorSettingsDialog(QDialog):
     def __init__(self, current_cfg, parent=None):
         super().__init__(parent)
         self.cfg = {**default_translator_config(), **(current_cfg or {})}
-        self._test_worker = None
         self.setWindowTitle("翻译设置")
         apply_tool_theme(self, 596, 568)
 
@@ -148,29 +127,14 @@ class TranslatorSettingsDialog(QDialog):
         self.txt_glossary.setPlaceholderText("每行一条，格式为 原文=译文\n例如 진우=程肖宇")
         form.addRow("固定词表", self.txt_glossary)
 
-        test_box = QFrame()
-        test_box.setObjectName("testPanel")
-        t_lay = QVBoxLayout(test_box)
-        t_lay.setContentsMargins(10, 8, 10, 8)
-        test_row = QHBoxLayout()
-        self.btn_test = QPushButton("测试连接")
-        self.btn_test.clicked.connect(self._run_live_test)
-        test_row.addWidget(self.btn_test)
-        note = QLabel("使用韩文双气泡样图测试识别和翻译。")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        test_row.addWidget(note, 1)
-        t_lay.addLayout(test_row)
-
-        self.lbl_test_out = QPlainTextEdit()
-        self.lbl_test_out.setAccessibleName("检测结果")
-        self.lbl_test_out.setReadOnly(True)
-        self.lbl_test_out.setTabChangesFocus(True)
-        self.lbl_test_out.setFixedHeight(82)
-        self.lbl_test_out.hide()
-        t_lay.addWidget(self.lbl_test_out)
+        self.lbl_connection = QPlainTextEdit()
+        self.lbl_connection.setAccessibleName("检测结果")
+        self.lbl_connection.setReadOnly(True)
+        self.lbl_connection.setTabChangesFocus(True)
+        self.lbl_connection.setFixedHeight(82)
+        self.lbl_connection.hide()
         content.addStretch()
-        root.addWidget(test_box)
+        root.addWidget(self.lbl_connection)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         save = btns.button(QDialogButtonBox.StandardButton.Ok)
@@ -195,7 +159,7 @@ class TranslatorSettingsDialog(QDialog):
     def _on_preset_changed(self):
         preset = get_preset_by_id(self.cmb_preset.currentData())
         self.edit_url.setText(preset["base_url"])
-        self.lbl_test_out.hide()
+        self.lbl_connection.hide()
         self._sync_preset_ui()
 
     def _sync_preset_ui(self, current_model=None):
@@ -269,36 +233,7 @@ class TranslatorSettingsDialog(QDialog):
         )
         return out
 
-    def _run_live_test(self):
-        if self._test_worker is not None and self._test_worker.isRunning():
-            return
-        cfg = self.build_config()
-        self.btn_test.setEnabled(False)
-        self._show_result("", "正在发送测试图…")
-        self._test_worker = _TestTranslateWorker(cfg)
-        self._test_worker.finished_ok.connect(self._on_test_ok)
-        self._test_worker.failed.connect(self._on_test_fail)
-        self._test_worker.start()
-
     def _show_result(self, state, message):
-        set_state(self.lbl_test_out, "state", state)
-        self.lbl_test_out.setPlainText(message)
-        self.lbl_test_out.show()
-
-    def _on_test_ok(self, res):
-        self.btn_test.setEnabled(True)
-        bubbles = res.get("bubbles") or []
-        sec = res.get("elapsed_sec", 0)
-        if not bubbles:
-            self._show_result("warning", f"已连接，耗时 {sec} 秒。未识别到气泡，请确认模型支持图片识别。")
-            return
-        lines = [f"测试通过，耗时 {sec} 秒，已翻译 {len(bubbles)} 个气泡。"]
-        for i, b in enumerate(bubbles[:4], 1):
-            src = b.get("src") or ""
-            zh = b.get("zh") or ""
-            lines.append(f"{i}. [{b['left']},{b['top']} → {b['right']},{b['bottom']}] {src} → {zh}")
-        self._show_result("success", "\n".join(lines))
-
-    def _on_test_fail(self, err):
-        self.btn_test.setEnabled(True)
-        self._show_result("error", f"测试失败\n{err}")
+        set_state(self.lbl_connection, "state", state)
+        self.lbl_connection.setPlainText(message)
+        self.lbl_connection.show()

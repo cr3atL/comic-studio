@@ -1,8 +1,9 @@
-"""Private GitHub release transport and preparation for the Windows launcher."""
+"""GitHub release transport and preparation for the Windows launcher."""
 
 import contextlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
+from email.utils import parsedate_to_datetime
 import hashlib
 import http.client
 import json
@@ -22,7 +23,9 @@ import zipfile
 # Installed launchers pin this identifier in signed manifests and first-run receipts.
 REPO = "cr3atL/comic-studio-v10"
 GITHUB_REPO = "cr3atL/comic-studio"
-API = "https://api.github.com/repos/" + GITHUB_REPO
+OFFICIAL_API = "https://api.github.com/repos/" + GITHUB_REPO
+API = OFFICIAL_API
+RELEASES_URL = "https://github.com/" + GITHUB_REPO + "/releases"
 APP = "ComicStudioApp.exe"
 LAUNCHER = "漫创工坊.exe"
 STATE = ".comicstudio-update"
@@ -30,11 +33,42 @@ PLATFORM = "windows-x64"
 CATALOGS = {"assets/commercial_assets.json", "assets/jianying_templates.json"}
 CHUNK = 256 * 1024
 MAX_MANIFEST = 8 * 1024 * 1024
+CHECK_INTERVAL = 3600
+MAX_CACHED_AGE = 24 * 3600
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class UpdateError(Exception):
     pass
+
+
+class SourceUnavailable(UpdateError):
+    """Transient failures only. Never use another transport after a verification error."""
+    reasons = {"rate": "发布源限流", "network": "更新网络暂时不可用",
+               "access": "无法访问发布仓库，请检查读取权限", "metadata": "更新信息暂时不可用"}
+
+    def __init__(self, reason, retry_at=None):
+        self.reason = reason
+        self.retry_at = retry_at
+        retry = "请稍后重试"
+        if retry_at:
+            wait = max(1, retry_at - int(time.time()))
+            when = datetime.fromtimestamp(retry_at).strftime("%m-%d %H:%M:%S")
+            retry = f"{wait} 秒后可重试" if wait < 120 else f"{when} 可重试"
+        super().__init__(f"{self.reasons[reason]}，{retry}。仍可继续创作。")
+
+
+def _retry_at(headers):
+    now = int(time.time())
+    retry = headers.get("Retry-After", "").strip()
+    try:
+        if retry:
+            at = now + int(retry) if retry.isdigit() else int(parsedate_to_datetime(retry).timestamp())
+        else:
+            at = int(headers.get("X-RateLimit-Reset", ""))
+    except (ValueError, TypeError, OSError, OverflowError):
+        at = 0
+    return min(now + MAX_CACHED_AGE, at) if at > now else now + 60
 
 
 def version_key(tag):
@@ -82,6 +116,8 @@ def safe_path(path):
 
 
 def asset_credential():
+    if API != OFFICIAL_API:
+        return ""
     token = os.environ.get("COMICSTUDIO_READ_TOKEN", "").strip()
     if token:
         return token
@@ -120,12 +156,19 @@ class Release:
 
 
 class GithubReleaseSource:
-    def __init__(self):
+    def __init__(self, cache_path=None):
         self.opener = request.build_opener(AssetRedirect())
         self.use_member_access = False
+        self.cache_path = cache_path
+        self._cache = {}
+        self._public_urls = {}
+        self._public_only = False
 
     def _fetch(self, url, accept, consume):
-        token = asset_credential() if self.use_member_access else ""
+        api = url == API or url.startswith(API + "/")
+        if not api and url not in self._public_urls.values():
+            raise UpdateError("附件地址不属于已检查的正式版本。")
+        token = asset_credential() if api and self.use_member_access else ""
         for attempt in range(3):
             req = request.Request(url, headers={"User-Agent": "ComicStudio-Updater", "Accept": accept})
             if token:
@@ -135,29 +178,23 @@ class GithubReleaseSource:
                     return consume(response)
             except error.HTTPError as exc:
                 exc.close()
-                retry = exc.headers.get("Retry-After")
-                if not self.use_member_access and exc.code in (401, 403, 404):
+                headers = exc.headers or {}
+                if (exc.code == 429 or (exc.code == 403 and headers.get("X-RateLimit-Remaining") == "0")
+                        or (exc.code in (403, 503) and headers.get("Retry-After"))):
+                    raise SourceUnavailable("rate", _retry_at(headers)) from None
+                if (api and exc.geturl() == url and not self.use_member_access
+                        and exc.code in (401, 403, 404)):
                     token = asset_credential()
                     if token and attempt < 2:
                         self.use_member_access = True
                         continue
-                if exc.code == 429 or (exc.code == 403 and
-                        (retry or exc.headers.get("X-RateLimit-Remaining") == "0")):
-                    reset = exc.headers.get("X-RateLimit-Reset", "")
-                    if retry:
-                        when = f"{retry} 秒后" if retry.isdigit() else retry
-                    elif reset.isdigit():
-                        when = datetime.fromtimestamp(int(reset), timezone.utc).astimezone().strftime("%m-%d %H:%M")
-                    else:
-                        when = "稍后"
-                    raise UpdateError(f"发布源限流，请在{when}重试。") from None
                 if exc.code not in (408, 500, 502, 503, 504):
                     raise
             except (error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
                 pass
             if attempt < 2:
                 time.sleep(0.5 * (2 ** attempt))
-        raise UpdateError("无法访问发布仓库，请检查网络后重试。")
+        raise SourceUnavailable("network")
 
     def _json(self, suffix):
         def read(stream):
@@ -167,8 +204,7 @@ class GithubReleaseSource:
             return json.loads(data)
         return self._fetch(API + suffix, "application/vnd.github+json", read)
 
-    def check(self, current):
-        self.use_member_access = False
+    def _latest(self):
         try:
             try:
                 release = self._json("/releases/latest")
@@ -176,25 +212,135 @@ class GithubReleaseSource:
                 if exc.code != 404:
                     raise
                 self._json("")  # Private repository access and no stable release both return 404.
-                return None, "暂无正式版本"
+                return None
         except error.HTTPError:
-            raise UpdateError("无法访问发布仓库，请登录有读取权限的 GitHub CLI 或配置 COMICSTUDIO_READ_TOKEN。") from None
-        tag = release.get("tag_name", "")
+            raise SourceUnavailable("access") from None
+        except (ValueError, RecursionError):
+            raise SourceUnavailable("metadata") from None
+        if not isinstance(release, dict):
+            raise SourceUnavailable("metadata")
+        return release
+
+    def _select(self, current, release):
+        if release is None:
+            return None, "暂无正式版本"
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or len(tag) > 64:
+            raise SourceUnavailable("metadata")
         key = version_key(tag)
         if release.get("draft") or release.get("prerelease") or key is None:
             return None, "暂无适用的正式版本"
         if key <= version_key("v" + current):
             return None, "已是最新版本"
         names = asset_names(tag[1:])[:3]
-        assets = {item["name"]: item for item in release.get("assets", []) if item.get("name") in names
-                  and item.get("state") == "uploaded" and type(item.get("id")) is int
+        rows = release.get("assets", [])
+        notes = release.get("body") or ""
+        if not isinstance(rows, list) or not isinstance(notes, str):
+            raise SourceUnavailable("metadata")
+        assets = {item["name"]: {k: item[k] for k in ("name", "id", "size", "state")}
+                  for item in rows if isinstance(item, dict) and item.get("name") in names
+                  and item.get("state") == "uploaded" and type(item.get("id")) is int and item["id"] > 0
                   and type(item.get("size")) is int and item["size"] > 0}
         if len(assets) != len(names):
             return None, "此版本暂无适用更新包"
-        return Release(tag[1:], release.get("body") or "", assets), "更新到 " + tag[1:]
+        # Only the official source may derive anonymous URLs. Ignore every URL in
+        # the API response and cache, even when the asset ID itself looks valid.
+        if API == OFFICIAL_API:
+            self._public_urls = {(a["id"], name, a["size"]): f"{RELEASES_URL}/download/{tag}/{name}"
+                                 for name, a in assets.items()}
+        return Release(tag[1:], notes, assets), "更新到 " + tag[1:]
+
+    def _read_cache(self, current, now):
+        cache = self._cache
+        if not cache and self.cache_path is not None:
+            try:
+                with safe_path(self.cache_path).open("rb") as stream:
+                    raw = stream.read(MAX_MANIFEST + 1)
+                cache = json.loads(raw) if len(raw) <= MAX_MANIFEST else {}
+            except (OSError, UpdateError, ValueError, RecursionError):
+                return {}
+        if (not isinstance(cache, dict) or cache.get("api") != API or cache.get("current") != current
+                or any(type(cache.get(k, 0)) is not int for k in ("checked", "retry", "failures"))
+                or not 0 <= cache.get("checked", 0) <= now
+                or not 0 <= cache.get("retry", 0) <= now + MAX_CACHED_AGE
+                or not 0 <= cache.get("failures", 0) <= 7
+                or ("retry" in cache and cache.get("reason") not in tuple(SourceUnavailable.reasons))
+                or (cache.get("latest") is not None and not isinstance(cache["latest"], dict))):
+            return {}
+        self._cache = cache
+        return cache
+
+    def _save_cache(self, cache):
+        if API == OFFICIAL_API or self.cache_path is not None:
+            self._cache = cache
+        if self.cache_path is None:
+            return
+        # This is a disposable hint, separate from the launcher's transaction
+        # and receipts. Read-only portable directories can still check normally.
+        from config import write_json_atomic
+        try:
+            path = safe_path(self.cache_path)
+            path.parent.mkdir(exist_ok=True)
+            write_json_atomic(path, cache)
+        except (OSError, UpdateError, UnicodeError, RecursionError):
+            pass
+
+    def _backoff(self, cache, exc):
+        failures = min(cache.get("failures", 0) + 1, 7)
+        if exc.reason not in ("network", "rate"):
+            cache = {"api": API, "current": cache["current"]}
+        delay = min(60 * 2 ** (failures - 1), CHECK_INTERVAL)
+        retry = exc.retry_at or int(time.time()) + delay
+        self._save_cache(dict(cache, failures=failures, retry=retry, reason=exc.reason))
+        return exc if exc.retry_at else SourceUnavailable(exc.reason, retry)
+
+    def check(self, current, *, auto=False):
+        self.use_member_access = self._public_only = False
+        self._public_urls.clear()
+        now = int(time.time())
+        cache = self._read_cache(current, now) or {"api": API, "current": current}
+        blocked = now < cache.get("retry", 0) and (auto or cache.get("reason") == "rate")
+        age = now - cache.get("checked", 0)
+        fresh = auto and "retry" not in cache and age < CHECK_INTERVAL
+        if fresh and "latest" in cache:
+            try:
+                return self._select(current, cache["latest"])
+            except SourceUnavailable:
+                pass
+        if blocked:
+            failure = SourceUnavailable(cache["reason"], cache["retry"])
+        else:
+            try:
+                latest = self._latest()
+                release, status = self._select(current, latest)
+            except SourceUnavailable as exc:
+                failure = self._backoff(cache, exc)
+            else:
+                # Keep only the fields required for a repeat check. In particular,
+                # never persist request headers, GitHub redirect URLs or tokens.
+                summary = None
+                if latest is not None:
+                    summary = {"tag_name": latest["tag_name"], "draft": bool(latest.get("draft")),
+                               "prerelease": bool(latest.get("prerelease"))}
+                if release:
+                    summary.update(body=release.notes, assets=list(release.assets.values()))
+                self._save_cache(dict(api=API, current=current, checked=int(time.time()), latest=summary))
+                return release, status
+        # A stale "up to date" response cannot establish the latest version.
+        if failure.reason in ("rate", "network") and age < MAX_CACHED_AGE and cache.get("latest"):
+            try:
+                release, status = self._select(current, cache["latest"])
+            except SourceUnavailable:
+                raise failure from None
+            if release and self._public_urls:
+                self._public_only = True
+                return release, status + "（上次检查）"
+        raise failure
 
     def download(self, asset, target, limit, progress=lambda *_: None):
         size = asset["size"]
+        if type(asset.get("id")) is not int or asset["id"] <= 0 or type(size) is not int or size <= 0:
+            raise UpdateError("发布附件信息无效。")
         if size > limit:
             raise UpdateError("发布附件超过预期大小。")
         def copy(stream):
@@ -208,10 +354,24 @@ class GithubReleaseSource:
                     progress(count, size)
             if count != size:
                 raise http.client.IncompleteRead(b"", size - count)
+        direct = self._public_urls.get((asset["id"], asset.get("name"), size))
+        if self._public_only and not direct:
+            raise UpdateError("附件不属于已检查的正式版本。")
+        if not self._public_only:
+            try:
+                return self._fetch(f"{API}/releases/assets/{asset['id']}", "application/octet-stream", copy)
+            except error.HTTPError:
+                raise SourceUnavailable("access") from None
+            except SourceUnavailable as exc:
+                if not direct or exc.reason not in ("network", "rate"):
+                    raise
+                self._public_only = True
+                if self._cache:
+                    self._backoff(self._cache, exc)
         try:
-            self._fetch(f"{API}/releases/assets/{asset['id']}", "application/octet-stream", copy)
+            self._fetch(direct, "application/octet-stream", copy)
         except error.HTTPError:
-            raise UpdateError("无法下载私有发布附件，请检查仓库读取授权。") from None
+            raise SourceUnavailable("access") from None
 
 
 def verify_manifest(root, stage, release):

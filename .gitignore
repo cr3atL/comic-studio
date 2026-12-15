@@ -4,6 +4,13 @@
 !/CHANGELOG.md
 !/README.md
 !/requirements.txt
+!/requirements-build.lock
+!/requirements-ci.lock
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/windows-check.yml
 !/诊断模式启动.bat
 !/docs/
 /docs/*
@@ -93,6 +100,9 @@
 !/源码备份_comic-studio/update_launcher.cs
 !/源码备份_comic-studio/release_public_key.pem
 !/源码备份_comic-studio/portable_tools.sha256
+!/源码备份_comic-studio/portable_runtime.sha256
+!/源码备份_comic-studio/build_inputs.json
+!/源码备份_comic-studio/release_base.json
 !/源码备份_comic-studio/*.bat
 !/源码备份_comic-studio/README.md
 !/源码备份_comic-studio/desktop/

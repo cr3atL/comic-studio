@@ -6,6 +6,7 @@ import zipfile
 from pathlib import Path
 
 from diagnostics import LOGGER
+from engines.tool_health import DIRECTORIES, TOOL_PATHS, component_states, executable, font_names, managed_path
 
 IS_FROZEN = getattr(sys, "frozen", False)
 BASE_DIR = os.path.dirname(sys.executable) if IS_FROZEN else os.path.dirname(os.path.abspath(__file__))
@@ -27,8 +28,8 @@ MANHUA_OFFLINE_DIR = os.path.join(LEGACY_ROOT, "ManHua-Offline")
 
 
 def _pick_path(portable_rel, legacy_path):
-    p = os.path.join(BASE_DIR, portable_rel)
-    if os.path.exists(p):
+    p = os.path.normpath(os.path.join(BASE_DIR, portable_rel))
+    if IS_FROZEN or os.path.exists(p):
         return p
     return legacy_path
 
@@ -139,21 +140,38 @@ DEFAULT_SETTINGS = {
 }
 
 
-def _resolve_lama_paths(cfg):
-    # 快捷方式的工作目录可能与程序目录不同。每次重查，允许移动或补装组件。
-    for key, relative in LAMA_FILES.items():
-        bundled = os.path.join(BASE_DIR, relative)
-        saved = cfg.get(key)
-        if isinstance(saved, str) and saved.strip():
-            saved = os.path.expanduser(os.path.expandvars(saved.strip().strip('"')))
-            saved = os.path.abspath(os.path.join(BASE_DIR, saved))
-        else:
-            saved = ""
-        candidates = [bundled, saved] if IS_FROZEN else [saved, bundled]
-        if not IS_FROZEN and key == "lama_model_path":
+def _resolve_tool_paths(cfg, saved):
+    """Resolve paths on each read, without rewriting a detached custom location."""
+    active = {}
+    if (Path(BASE_DIR) / ".components").is_dir():
+        from engines.tool_packages import active_tools
+        active = active_tools(BASE_DIR)
+    for key, relative in TOOL_PATHS.items():
+        bundled = os.path.normpath(os.path.join(BASE_DIR, relative))
+        value = saved.get(key)
+        selected = ""
+        if isinstance(value, str) and "\x00" not in value:
+            value = os.path.expanduser(os.path.expandvars(value.strip().strip('"')))
+            if value:
+                selected = os.path.abspath(os.path.join(BASE_DIR, value))
+        # Older portable copies saved relative LaMa hints automatically. Retain
+        # their relocation behaviour. The path picker saves absolute selections.
+        if selected and managed_path(selected, BASE_DIR, key):
+            # Persisted bundled paths must not shadow a new activation. A path
+            # into an unselected component must not reactivate it after rollback.
+            selected = ""
+        automatic = IS_FROZEN and key in LAMA_FILES and selected and not os.path.isabs(value)
+        candidates = [active.get(key), bundled]
+        if selected:
+            candidates.insert(len(candidates) if automatic else 0, selected)
+        if not IS_FROZEN and key not in LAMA_FILES:
+            candidates.append(DEFAULT_SETTINGS[key])
+        elif not IS_FROZEN and key == "lama_model_path":
             candidates.append(os.path.join(LEGACY_ROOT, "lama-cleaner", "model", "torch",
                                            "hub", "checkpoints", "big-lama.pt"))
-        cfg[key] = next((p for p in candidates if os.path.isfile(p)), saved or bundled)
+        exists = os.path.isdir if key in DIRECTORIES else os.path.isfile
+        cfg[key] = str(next((path for path in candidates if path and exists(path)),
+                            selected or active.get(key) or bundled))
 
 
 def _valid_lama_model(path):
@@ -173,18 +191,16 @@ def lama_command(cfg):
     """仅在模型和启动程序同时存在时提供命令，便携版不依赖开发机的 Python。"""
     if not _valid_lama_model(cfg.get("lama_model_path")):
         return []
+    return _lama_worker_command(cfg)
+
+
+def _lama_worker_command(cfg):
     worker = cfg.get("lama_worker_exe")
     if worker and os.path.isfile(worker):
-        if os.name == "nt":
-            # 文件为空或下载到的是错误页面时，直接启动会弹出阻塞的系统对话框。
-            try:
-                with open(worker, "rb") as exe:
-                    if exe.read(2) != b"MZ":
-                        return []
-            except OSError:
-                return []
+        if not executable(Path(worker)):
+            return []
         # 标准组件为目录版，单独拷贝 EXE 无法运行。自定义程序可能采用其他打包方式。
-        if Path(worker) == Path(BASE_DIR) / LAMA_FILES["lama_worker_exe"]:
+        if managed_path(worker, BASE_DIR, "lama_worker_exe"):
             required = ("base_library.zip", "python38.dll", "cv2/cv2.pyd", "torch/lib/torch_cpu.dll")
             if any(not (Path(worker).parent / file).is_file() for file in required):
                 return []
@@ -197,63 +213,92 @@ def lama_command(cfg):
     return []
 
 
+_session_data_dir = None
+
+
+def read_user_settings():
+    """只读原始配置。不能把读取失败当成首次安装。"""
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8-sig") as f:
+            saved = json.load(f)
+    except FileNotFoundError:
+        if os.path.lexists(SETTINGS_FILE):
+            raise
+        return {}
+    except ValueError as exc:
+        raise ValueError(f"配置文件损坏，请先修复或还原：{SETTINGS_FILE}") from exc
+    if not isinstance(saved, dict):
+        raise ValueError(f"配置文件格式错误：{SETTINGS_FILE}")
+    return saved
+
+
+def resolve_data_dir(value):
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ValueError("设置中的作品库路径无效。")
+    path = os.path.expanduser(os.path.expandvars(value.strip()))
+    drive, tail = os.path.splitdrive(path)
+    share_root = drive.startswith(("//", "\\\\")) and not tail
+    if os.name == "nt" and not share_root and bool(drive) != tail.startswith(("/", "\\")):
+        raise ValueError("作品库路径缺少盘符或根目录。")
+    return os.path.abspath(os.path.join(BASE_DIR, path))
+
+
+def pin_data_dir(path):
+    """大厅、工作区和后台任务共用启动时确认的目录，切换在下次启动生效。"""
+    global _session_data_dir
+    if not (Path(path) / "projects").is_dir():
+        raise FileNotFoundError(f"作品库已断开或缺少 projects 目录：{path}")
+    _session_data_dir = str(path)
+
+
+def ensure_projects_root(data_dir):
+    projects = Path(data_dir) / "projects"
+    if _session_data_dir is None:
+        # 允许独立创建大厅的工具初始化子目录，不能连同失联的父目录一起创建。
+        projects.mkdir(exist_ok=True)
+    elif Path(data_dir) != Path(_session_data_dir) or not projects.is_dir():
+        raise FileNotFoundError(f"当前作品库不可用：{data_dir}")
+    return str(projects)
+
+
 def load_settings():
-    cfg = dict(DEFAULT_SETTINGS)
-    if os.path.isfile(SETTINGS_FILE):
-        try:
-            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-                user_cfg = json.load(f)
-            if isinstance(user_cfg, dict):
-                cfg.update(user_cfg)
-        except (OSError, ValueError):
-            LOGGER.warning("Could not read settings; using defaults", exc_info=True)
+    saved = read_user_settings()
+    cfg = {**DEFAULT_SETTINGS, **saved}
+    cfg["data_dir"] = _session_data_dir or resolve_data_dir(cfg["data_dir"])
+    if _session_data_dir is not None:
+        ensure_projects_root(cfg["data_dir"])
 
-    _resolve_lama_paths(cfg)
-    # 便携版跨设备/换盘符自动自愈：即使连同 settings.json 一起拷贝到另一台电脑，也能自动重新绑定同目录 tools/、data/ 与新电脑剪映目录
+    for key, default in DEFAULT_SETTINGS.items():
+        if key != "data_dir" and isinstance(default, str) and not isinstance(cfg[key], str):
+            cfg[key] = default
+    _resolve_tool_paths(cfg, saved)
     if IS_FROZEN:
-        for tool_key in (
-            "realesrgan_exe",
-            "realesrgan_models",
-            "fonts_dir",
-            "ffmpeg_exe",
-            "ffprobe_exe",
-            "piper_exe",
-            "piper_model",
-        ):
-            default_val = DEFAULT_SETTINGS.get(tool_key, "")
-            saved_val = cfg.get(tool_key, "")
-            if default_val and os.path.exists(default_val):
-                cfg[tool_key] = default_val
-            elif saved_val and not os.path.exists(saved_val):
-                cfg[tool_key] = default_val
-
-        saved_data = (cfg.get("data_dir") or "").strip()
-        if (
-            not saved_data
-            or not os.path.isdir(saved_data)
-            or (
-                os.path.basename(os.path.normpath(saved_data)).lower() == "data"
-                and os.path.normcase(os.path.normpath(saved_data)) != os.path.normcase(os.path.normpath(DEFAULT_DATA_DIR))
-            )
-        ):
-            cfg["data_dir"] = DEFAULT_DATA_DIR
-
         saved_jy = (cfg.get("jianying_drafts_dir") or "").strip()
         if not saved_jy or not os.path.isdir(saved_jy):
             cfg["jianying_drafts_dir"] = detect_jianying_drafts_dir()
 
-    os.makedirs(cfg["data_dir"], exist_ok=True)
     return cfg
 
 
 def save_settings(new_cfg):
-    cfg = load_settings()
+    # 仅合并显式变更，尤其不能用试启动的临时路径覆盖原配置。
+    if _session_data_dir is not None:
+        ensure_projects_root(_session_data_dir)
+    cfg = read_user_settings()
     for k in DEFAULT_SETTINGS:
         if k in new_cfg and new_cfg[k] is not None:
+            if k == "data_dir":
+                requested = Path(resolve_data_dir(new_cfg[k]))
+                if _session_data_dir is not None:
+                    if requested == Path(_session_data_dir):
+                        continue
+                    raise ValueError("请在大厅中选择下次启动的作品库。")
+                if not requested.is_dir():
+                    raise FileNotFoundError("指定的作品库不可用。")
+                cfg.pop("data_dir_choice", None)
             cfg[k] = new_cfg[k]
-    os.makedirs(cfg["data_dir"], exist_ok=True)
     write_json_atomic(SETTINGS_FILE, cfg)
-    return cfg
+    return load_settings()
 
 
 def write_json_atomic(path, data):
@@ -276,19 +321,18 @@ def write_json_atomic(path, data):
 
 def get_tool_status():
     cfg = load_settings()
-    fonts = []
-    if os.path.isdir(cfg["fonts_dir"]):
-        for name in sorted(os.listdir(cfg["fonts_dir"])):
-            if name.lower().endswith((".ttf", ".otf")):
-                fonts.append(name)
-    ocr_det = os.path.join(ASSETS_DIR, "ocr_models", "ch_PP-OCRv4_det_mobile.onnx")
+    fonts = font_names(cfg["fonts_dir"])
+    ocr_dir = Path(ASSETS_DIR) / "ocr_models"
+    if not ocr_dir.is_dir():
+        ocr_dir = Path(BASE_DIR) / "assets" / "ocr_models"
+    states = component_states(cfg, BASE_DIR, ocr_dir, fonts,
+                              worker_ready=bool(_lama_worker_command(cfg)),
+                              model_ready=_valid_lama_model(cfg["lama_model_path"]))
     return {
-        "realesrgan_ready": os.path.isfile(cfg["realesrgan_exe"]),
-        "lama_ready": bool(lama_command(cfg)),
-        "ocr_ready": os.path.isfile(ocr_det),
-        "ffmpeg_ready": os.path.isfile(cfg.get("ffmpeg_exe", "")),
-        "piper_ready": os.path.isfile(cfg.get("piper_exe", "")) and os.path.isfile(cfg.get("piper_model", "")),
-        "fonts_ready": len(fonts) > 0,
+        **{name + "_ready": state.ready for name, state in states.items()},
+        "lama_ready": states["lama_model"].ready and states["lama_worker"].ready,
+        "components": states,
+        "ocr_dir": str(ocr_dir),
         "fonts": fonts,
         "jianying_dir_exists": os.path.isdir(cfg["jianying_drafts_dir"]),
         "settings": cfg,

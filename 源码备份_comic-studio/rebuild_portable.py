@@ -8,13 +8,16 @@ import argparse
 import base64
 import importlib.util
 import marshal
-import os
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import zlib
+
+from build_environment import (checked_head, compiler_path, stdlib_sources, verify_environment,
+                               verify_template, write_program_record)
+from portable_update import safe_path
 
 
 COOKIE = struct.Struct("!8sIIII64s")
@@ -33,35 +36,29 @@ def rebuild_pyz(archive):
         raise ValueError("The bundled Python bytecode version does not match this interpreter.")
     toc_offset = struct.unpack_from("!I", archive, 8)[0]
     toc = dict(marshal.loads(archive[toc_offset:]))
-    stdlib = Path(sys.base_prefix) / "Lib"
     additions = {
+        **stdlib_sources(),
+        "config": SOURCE / "config.py",
         "comicstudio_version": SOURCE / "comicstudio_version.py",
-        "ctypes.util": stdlib / "ctypes" / "util.py",
-        "desktop.lobby_pane": SOURCE / "desktop" / "lobby_pane.py",
-        "desktop.ui_icons": SOURCE / "desktop" / "ui_icons.py",
-        "engines.project_store": SOURCE / "engines" / "project_store.py",
-        "engines.desensitize": SOURCE / "engines" / "desensitize.py",
+        "portable_update": SOURCE / "portable_update.py",
         "diagnostics": SOURCE / "diagnostics.py",
-        "engines.project_history": SOURCE / "engines" / "project_history.py",
-        "engines.captions": SOURCE / "engines" / "captions.py",
-        "engines.jianying_recovery": SOURCE / "engines" / "jianying_recovery.py",
-        "logging.handlers": stdlib / "logging" / "handlers.py",
     }
     for package in ("desktop", "engines"):
-        for path in (SOURCE / package).glob("*.py"):
+        for path in sorted((SOURCE / package).glob("*.py")):
             if path.stem != "__init__":
                 additions[f"{package}.{path.stem}"] = path
-    additions["portable_update"] = SOURCE / "portable_update.py"
-    # Include the bootstrap client's stdlib imports even when absent from V10's PYZ.
-    for module in ("dataclasses", "ipaddress", "http.client", "http.cookiejar", "urllib.request",
-                   "urllib.error", "urllib.response", "urllib.parse", "email.utils", "threading",
-                   "secrets", "hmac", "shlex", "subprocess", "tempfile", "zipfile", "uuid"):
-        path = stdlib.joinpath(*module.split(".")).with_suffix(".py")
-        if path.is_file():
-            additions[module] = path
+            else:
+                additions[package] = path
     entries = dict(toc)
-    for name in additions:
-        entries.setdefault(name, (0, 0, 0))
+    # Freeze the approved component hashes into the same executable as the verifier.
+    manifest_module = "engines._bundled_tools"
+    if "engines.tool_health" in additions:
+        from engines.tool_health import read_ocr_manifest
+        manifest = safe_path(SOURCE / "portable_tools.sha256").read_text(encoding="utf-8")
+        bundled = "MANIFEST_TEXT = " + repr(manifest) + "\nOCR_FILES = " + repr(read_ocr_manifest())
+        entries[manifest_module] = (0, 0, 0)
+    for name, path in additions.items():
+        entries.setdefault(name, (int(path.name == "__init__.py"), 0, 0))
 
     data = bytearray(archive[:min(offset for _, offset, size in toc.values() if size)])
     updated = []
@@ -71,9 +68,12 @@ def rebuild_pyz(archive):
             relative /= "__init__.py"
         else:
             relative = relative.with_suffix(".py")
-        source = additions.get(name, SOURCE / relative)
-        if source.is_file():
-            payload = zlib.compress(compile_entry(source, relative))
+        if name == manifest_module and "engines.tool_health" in additions:
+            code = compile(bundled, str(relative), "exec",
+                           dont_inherit=True, optimize=0)
+            payload = zlib.compress(marshal.dumps(code))
+        elif name in additions:
+            payload = zlib.compress(compile_entry(safe_path(additions[name]), relative))
         else:
             payload = archive[offset:offset + length]
         updated.append((name, (kind, len(data), len(payload))))
@@ -84,7 +84,8 @@ def rebuild_pyz(archive):
 
 
 def rebuild(original, destination, *, entry=None):
-    contents = original.read_bytes()
+    contents = safe_path(original).read_bytes()
+    verify_template(contents)
     marker = len(contents) - COOKIE.size
     magic, length, toc_offset, toc_length, version, library = COOKIE.unpack_from(contents, marker)
     if magic != MAGIC or version != sys.version_info.major * 100 + sys.version_info.minor:
@@ -140,7 +141,7 @@ def build_launcher(public_key, destination):
         xml = temp / "public.xml"
         xml.write_text(f"<RSAKeyValue><Modulus>{encode(key.n)}</Modulus><Exponent>{encode(key.e)}</Exponent></RSAKeyValue>",
                        encoding="ascii")
-        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        compiler = compiler_path()
         output = temp / "launcher.exe"
         subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                         "/reference:System.Web.Extensions.dll", "/reference:System.Windows.Forms.dll",
@@ -158,8 +159,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.public_key:
         from portable_update import APP, LAUNCHER
+        head = checked_head()
         args.destination.mkdir(parents=True)
-        build_launcher(args.public_key, args.destination / LAUNCHER)
         rebuild(args.original, args.destination / APP)
+        build_launcher(args.public_key, args.destination / LAUNCHER)
+        write_program_record(args.destination, head, args.public_key)
     else:
+        verify_environment()
         rebuild(args.original, args.destination)

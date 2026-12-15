@@ -1,0 +1,14 @@
+{
+  "environment": {
+    "abi": "cpython-312",
+    "compiler": "aae1db57f898ca8bda18590c56f86ced6d0ead80c22033b76fdfe9119706f116",
+    "crypto": "3e6ee64046b5471d7300bf6864221d7d33ef80c48be40e19f8d510040af9474c",
+    "dependencies": "e663bec7c44305591bae1ea0d8a4a92f7ba3c793789dbb6f4ff8a962f27e146a",
+    "platform": "win-amd64",
+    "python": "3.12.10",
+    "python_dll": "9a0e3435aaa680d868150f87ab3e388ad2eebc22f87e036155c7b4eda8cd2120",
+    "stdlib": "6f742c59143e6d1efb2b867bcc7da13b03753597c421379b9fd98560171816eb",
+    "zlib": "1.3.1"
+  },
+  "original_sha256": "837960c8f911b9e7e6aee0e762d1178f6aa104fc26399cdb46655baf95b00164"
+}

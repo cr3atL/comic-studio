@@ -1,5 +1,6 @@
 import os
 import copy
+import hashlib
 import struct
 import tempfile
 import zipfile
@@ -19,7 +20,11 @@ from engines.jianying_recovery import (
     stage_recovered_documents,
 )
 from engines.captions import panel_cues, split_caption
+from engines.boss_export import export_cues, original_captions, prepare_sound, validate_draft
+from engines.boss_style import SOUNDS, is_boss, sound_volume
 from engines.mp4_exporter import panel_duration
+from engines import direction_plan
+from engines.directed_export import event_range, panel_events, shot_ranges
 from engines.typeset_tts import audio_duration_seconds
 
 from engines.smart_director import (
@@ -60,6 +65,57 @@ def _make_kf_track(prop_name, points):
         "material_id": "",
         "property_type": prop_name,
     }
+
+
+def _separate_lanes(segments):
+    """Jianying rejects overlaps within one track. Do not push cues later."""
+    lanes = []
+    for segment in sorted(segments, key=lambda seg: seg["target_timerange"]["start"]):
+        for lane in lanes:
+            previous = lane[-1]["target_timerange"]
+            if previous["start"] + previous["duration"] <= segment["target_timerange"]["start"]:
+                lane.append(segment)
+                break
+        else:
+            lanes.append([segment])
+    return lanes
+
+
+def _shot_digest(group, aspect, material):
+    # File paths can change in a handoff. Compare the actual camera and timeline fields.
+    keys = ("id", "material_id", "source_timerange", "target_timerange", "clip", "common_keyframes", "speed")
+    shots = [{key: segment.get(key) for key in keys} for segment in group]
+    fields = [aspect, material.get("width"), material.get("height"), material.get("crop"), shots]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _original_panels(segments, rows, materials, aspect, resolve_image):
+    """Fold back only complete, unchanged shot groups from our own sidecar."""
+    index = 0
+    while index < len(segments):
+        first = segments[index]
+        row = rows.get(first.get("id")) if isinstance(rows, dict) else None
+        row = row if isinstance(row, dict) else {}
+        count = row.get("shot_count")
+        if (type(count) is int and 0 < count <= len(segments) - index
+                and isinstance(row.get("direction_plan"), dict)
+                and isinstance(row["direction_plan"].get("segments"), list)
+                and count == len(row["direction_plan"]["segments"])):
+            group = segments[index:index + count]
+            material = materials.get(first.get("material_id"), {})
+            source = resolve_image(material)
+            if (source and row.get("shot_digest") == _shot_digest(group, aspect, material)
+                    and row.get("image_digest") == direction_plan.image_hash(source)):
+                trange = first["target_timerange"]
+                length = sum(seg["target_timerange"]["duration"] for seg in group)
+                yield dict(first, target_timerange=dict(trange, duration=length)), row
+                index += count
+                continue
+        if "direction_plan" in row:
+            # Native keyframes and cuts take priority after a Jianying edit or damaged sidecar.
+            row = {}
+        yield first, row
+        index += 1
 
 
 def export_jianying_draft(
@@ -107,8 +163,7 @@ def export_jianying_draft(
     video_segments = []
     audio_segments = []
     sfx_segments = []
-    effect_segments_1 = []
-    effect_segments_2 = []
+    effect_segments = []
     text_segments = []
     local_effect_segments = []
     local_transition_segments = []
@@ -149,7 +204,10 @@ def export_jianying_draft(
     cursor_us = 0
     has_main_track_gap = False
     sfx_copied_cache = {}  # src_path -> dst_path
+    styled_sounds = {}
     studio_rows = {}
+    styled_text_ids, styled_shot_ids = set(), set()
+    previous_duration = 0
 
     for idx, panel in enumerate(panels):
         src_img = panel.get("image_path")
@@ -169,7 +227,7 @@ def export_jianying_draft(
             else:
                 LOGGER.warning("Jianying panel voice file missing; panel=%d", idx + 1)
                 src_audio = None
-        dur_us = _us(dur_sec)
+        dur_us = max(1, _us(dur_sec))
         gap_us = _us(max(0, float(panel.get("gap_before") or 0)))
         has_main_track_gap |= gap_us > 0
         cursor_us += gap_us
@@ -215,30 +273,6 @@ def export_jianying_draft(
             }
         )
 
-        # 计算精确防黑边匀速/快速关键帧
-        eff_mode, plan = panel_motion(panel, iw, ih, dur_sec, aspect, motion_mode, speed_scale, idx)
-        base_scale = plan["scale"]
-        kf_list = [_make_kf_track(k["property_type"], k["points"]) for k in plan["keyframes"]]
-        clip = {
-            "alpha": 1.0, "flip": {"horizontal": False, "vertical": False}, "rotation": 0.0,
-            "scale": {"x": base_scale, "y": base_scale}, "transform": {"x": plan["tx"], "y": plan["ty"]},
-        }
-        native_motion = panel.get("jianying_motion")
-        if isinstance(native_motion, dict) and native_motion.get("aspect") in (None, "", aspect):
-            if isinstance(native_motion.get("clip"), dict):
-                clip = copy.deepcopy(native_motion["clip"])
-            if isinstance(native_motion.get("keyframes"), list):
-                kf_list = copy.deepcopy(native_motion["keyframes"])
-                source_duration = native_motion.get("duration_us")
-                if isinstance(source_duration, (int, float)) and source_duration > 0:
-                    for track in kf_list:
-                        for kf in track.get("keyframe_list") or []:
-                            kf["time_offset"] = round(
-                                kf.get("time_offset", 0) * dur_us / source_duration
-                            )
-
-        extra_refs = []
-
         # 原生转场（挂在上一段与本段衔接处）
         previous_video = video_segments[-1] if video_segments else None
         tr_name = (panel.get("transition") or "").strip()
@@ -251,72 +285,119 @@ def export_jianying_draft(
             if video_segments:
                 video_segments[-1]["extra_material_refs"].append(tr_id)
 
-        segment_id = _uid()
-        studio_rows[segment_id] = {
-            "keyframe": panel.get("keyframe") or eff_mode,
-            **{key: panel[key] for key in ("effect", "transition", "sfx", "sfx_key",
-                                          "subject_fx", "subject_fy", "subject_override", "track_subject", "framing_review", "direction_locks") if key in panel},
-        }
-        video_segments.append(
-            {
-                "cartoon": False,
-                "clip": clip,
-                "common_keyframes": kf_list,
-                "enable_adjust": True,
-                "enable_color_curves": True,
-                "enable_color_wheels": True,
-                "enable_lut": True,
-                "enable_smart_color_adjust": False,
-                "extra_material_refs": extra_refs,
-                "group_id": "",
-                "hdr_settings": {"intensity": 1.0, "mode": 1, "nits": 1000},
-                "id": segment_id,
-                "intensifies_audio": False,
-                "is_placeholder": False,
-                "is_tone_modify": False,
-                "keyframe_refs": [],
-                "last_nonzero_volume": 1.0,
-                "material_id": v_mat_id,
-                "render_index": 0,
-                "reverse": False,
-                "source_timerange": {"duration": dur_us, "start": 0},
-                "speed": 1.0,
-                "target_timerange": {"duration": dur_us, "start": cursor_us},
-                "template_id": "",
-                "template_scene": "default",
-                "track_attribute": 0,
-                "track_render_index": 0,
-                "uniform_scale": {"on": True, "value": 1.0},
-                "visible": True,
-                "volume": 1.0,
+        shots = direction_plan.motion_segments(panel, iw, ih, dur_sec, aspect)
+        directed = bool(shots)
+        if not directed:
+            mode, plan = panel_motion(panel, iw, ih, dur_sec, aspect, motion_mode, speed_scale, idx)
+            shots = [{"mode": mode, "motion": plan, "end": dur_sec}]
+
+        first = len(video_segments)
+        for offset_us, shot_us, shot in shot_ranges(shots, dur_us, 1_000_000):
+            segment_id = _uid()
+            plan = shot["motion"]
+            base_scale = plan["scale"]
+            kf_list = [_make_kf_track(k["property_type"], k["points"]) for k in plan["keyframes"]]
+            if directed:
+                # Independent rounding of two boundaries can shorten the shot by 1 µs.
+                for track in kf_list:
+                    for kf in track["keyframe_list"]:
+                        kf["time_offset"] = min(shot_us, kf["time_offset"])
+            clip = {
+                "alpha": 1.0, "flip": {"horizontal": False, "vertical": False}, "rotation": 0.0,
+                "scale": {"x": base_scale, "y": base_scale}, "transform": {"x": plan["tx"], "y": plan["ty"]},
             }
-        )
+            native_motion = None if directed else panel.get("jianying_motion")
+            if isinstance(native_motion, dict) and native_motion.get("aspect") in (None, "", aspect):
+                if isinstance(native_motion.get("clip"), dict):
+                    clip = copy.deepcopy(native_motion["clip"])
+                if isinstance(native_motion.get("keyframes"), list):
+                    kf_list = copy.deepcopy(native_motion["keyframes"])
+                    source_duration = native_motion.get("duration_us")
+                    if isinstance(source_duration, (int, float)) and source_duration > 0:
+                        for track in kf_list:
+                            for kf in track.get("keyframe_list") or []:
+                                kf["time_offset"] = round(
+                                    kf.get("time_offset", 0) * dur_us / source_duration
+                                )
+
+            video_segments.append(
+                {
+                    "cartoon": False,
+                    "clip": clip,
+                    "common_keyframes": kf_list,
+                    "enable_adjust": True,
+                    "enable_color_curves": True,
+                    "enable_color_wheels": True,
+                    "enable_lut": True,
+                    "enable_smart_color_adjust": False,
+                    "extra_material_refs": [],
+                    "group_id": "",
+                    "hdr_settings": {"intensity": 1.0, "mode": 1, "nits": 1000},
+                    "id": segment_id,
+                    "intensifies_audio": False,
+                    "is_placeholder": False,
+                    "is_tone_modify": False,
+                    "keyframe_refs": [],
+                    "last_nonzero_volume": 1.0,
+                    "material_id": v_mat_id,
+                    "render_index": 0,
+                    "reverse": False,
+                    "source_timerange": {"duration": shot_us, "start": 0},
+                    "speed": 1.0,
+                    "target_timerange": {"duration": shot_us, "start": cursor_us + offset_us},
+                    "template_id": "",
+                    "template_scene": "default",
+                    "track_attribute": 0,
+                    "track_render_index": 0,
+                    "uniform_scale": {"on": True, "value": 1.0},
+                    "visible": True,
+                    "volume": 1.0,
+                }
+            )
+
+        # Keep one row per panel. Bypass the sidecar grouping if a native edit changed any shot.
+        group = video_segments[first:]
+        row = {
+            "keyframe": panel.get("keyframe") or shots[0]["mode"],
+            **{key: panel[key] for key in ("effect", "transition", "sfx", "sfx_key", "motion_plan",
+                                          "subject_fx", "subject_fy", "subject_override", "track_subject",
+                                          "framing_review", "direction_locks") if key in panel},
+        }
+        if directed and is_boss(panel):
+            styled_shot_ids.update(s["id"] for s in group)
+        if directed:
+            row.update(direction_plan=panel["direction_plan"], shot_count=len(group),
+                       image_digest=direction_plan.image_hash(src_img),
+                       shot_digest=_shot_digest(group, aspect, video_materials[-1]))
+        studio_rows[group[0]["id"]] = row
 
         local_transition = get_local_visual("transition", tr_name)
         if local_transition and previous_video and not gap_us:
             before, after, half = transition_sides(
-                local_transition, previous_video["target_timerange"]["duration"], dur_us, 1_000_000
+                local_transition, previous_duration, dur_us, 1_000_000
             )
             if before and after:
                 add_overlay(local_transition, local_transition_segments, cursor_us - before,
                             before + after, half - before, is_transition=True)
 
-        # 原生剪映视频特效（支持 "震动+幻影 II" 双特效双轨叠加，0.67s 切入瞬间）
-        fx_raw = (panel.get("effect") or "").strip()
-        local_effect = get_local_visual("effect", fx_raw)
-        if local_effect:
-            add_overlay(local_effect, local_effect_segments, cursor_us,
-                        min(dur_us, _us(local_effect["duration"])))
-        if fx_raw and fx_raw not in ("点击选择", "无"):
+        previous_duration = dur_us
+        for event in panel_events(panel, dur_sec, "effect"):
+            fx_raw = event["label"]
+            local_effect = get_local_visual("effect", fx_raw)
+            if local_effect:
+                offset_us, length = event_range(event, dur_us, 1_000_000, local_effect["duration"])
+                add_overlay(local_effect, local_effect_segments, cursor_us + offset_us, length)
             fx_names = [x.strip() for x in fx_raw.split("+") if x.strip() in vfx_tpls]
-            fx_dur_us = min(dur_us, _us(0.67))
+            offset_us, fx_dur_us = event_range(event, dur_us, 1_000_000,
+                                                event["duration"] if event["directed"] else 0.67)
+            if not fx_dur_us:
+                continue
             for f_idx, fx_name in enumerate(fx_names[:2]):
                 fx_obj = copy.deepcopy(vfx_tpls[fx_name])
                 fx_id = _uid()
                 fx_obj["id"] = fx_id
                 vfx_materials.append(fx_obj)
-                target_list = effect_segments_1 if f_idx == 0 else effect_segments_2
-                target_list.append(
+                effect_segments.append(
                     {
                         "enable_adjust": False,
                         "enable_adjust_mask": False,
@@ -327,7 +408,7 @@ def export_jianying_draft(
                         "material_id": fx_id,
                         "render_index": 11060 + f_idx,
                         "source": "segmentsourcenormal",
-                        "target_timerange": {"duration": fx_dur_us, "start": cursor_us},
+                        "target_timerange": {"duration": fx_dur_us, "start": cursor_us + offset_us},
                         "track_attribute": 0,
                         "track_render_index": 1 + f_idx,
                         "visible": True,
@@ -335,23 +416,34 @@ def export_jianying_draft(
                 )
 
         # 原生本地音效轨（直接复制真实音效文件进草稿 Resources）
-        sfx_key = (panel.get("sfx_key") or panel.get("sfx") or "").strip()
-        if sfx_key and sfx_key not in ("点击选择", "无"):
-            sfx_src, sfx_info = get_sfx_file_path(sfx_key)
+        for event in panel_events(panel, dur_sec, "sfx"):
+            sfx_src, sfx_info = get_sfx_file_path(event["key"] or event["label"])
+            style_sound = is_boss(panel) and event["directed"] and event["key"] in SOUNDS
+            if style_sound and not (sfx_src and sfx_info):
+                raise ValueError("V2 音效文件缺失，请恢复音效或重新编排。")
             if sfx_src and sfx_info:
-                if sfx_src not in sfx_copied_cache:
-                    dst_sfx = os.path.join(res_dir, f"sfx_{sfx_info['filename']}")
-                    shutil.copy2(sfx_src, dst_sfx)
-                    sfx_copied_cache[sfx_src] = dst_sfx
-                dst_sfx = sfx_copied_cache[sfx_src]
-                sfx_dur_us = min(dur_us, _us(sfx_info.get("duration") or 1.2))
-                offset_us = _us(float(sfx_info.get("offset_sec") or 0.0))
-                sfx_start_us = max(0, cursor_us + offset_us)
-                # 防止与前一条同轨音效重叠（剪映同轨音频不可重叠）
-                if sfx_segments:
-                    prev_end = sfx_segments[-1]["target_timerange"]["start"] + sfx_segments[-1]["target_timerange"]["duration"]
-                    if sfx_start_us < prev_end:
-                        sfx_start_us = prev_end
+                if style_sound:
+                    if sfx_src not in styled_sounds:
+                        dst_sfx = os.path.join(res_dir, f"sfx_v2_{len(styled_sounds)+1:02d}.wav")
+                        styled_sounds[sfx_src] = (dst_sfx, prepare_sound(sfx_src, dst_sfx))
+                    dst_sfx, media_duration = styled_sounds[sfx_src]
+                else:
+                    if sfx_src not in sfx_copied_cache:
+                        dst_sfx = os.path.join(res_dir, f"sfx_{sfx_info['filename']}")
+                        shutil.copy2(sfx_src, dst_sfx)
+                        sfx_copied_cache[sfx_src] = dst_sfx
+                    dst_sfx = sfx_copied_cache[sfx_src]
+                    media_duration = sfx_info.get("duration") or 1.2
+                offset_us, sfx_dur_us = event_range(event, dur_us, 1_000_000, media_duration)
+                if not sfx_dur_us:
+                    continue
+                sfx_start_us = cursor_us + offset_us
+                if not event["directed"]:
+                    # Preserve legacy catalog lead-in and same-lane ordering.
+                    sfx_start_us = max(0, cursor_us + _us(float(sfx_info.get("offset_sec") or 0.0)))
+                    if sfx_segments:
+                        prev = sfx_segments[-1]["target_timerange"]
+                        sfx_start_us = max(sfx_start_us, prev["start"] + prev["duration"])
                 s_mat_id = _uid()
                 audio_materials.append(
                     {
@@ -388,7 +480,7 @@ def export_jianying_draft(
                         "track_attribute": 0,
                         "track_render_index": 0,
                         "visible": True,
-                        "volume": float(sfx_info.get("volume") or 1.05),
+                        "volume": sound_volume(panel, sfx_info, float(sfx_info.get("volume") or 1.05)),
                     }
                 )
 
@@ -448,12 +540,16 @@ def export_jianying_draft(
 
         # 字幕轨
         cues = panel_cues(panel, dur_sec, master_voice_path, cursor_us / 1e6) if include_subtitles else []
-        for cue in cues:
+        if directed and is_boss(panel) and cues:
+            row.update(source_cues=cues, source_script=panel.get("text") or "")
+        for cue in export_cues(panel, cues):
             caption = cue["text"]
             start_us, end_us = _us(cue["start"]), _us(cue["end"])
             if end_us <= start_us:
                 continue
             t_mat_id = _uid()
+            if is_boss(panel):
+                styled_text_ids.add(t_mat_id)
             text_content = json.dumps(
                 {
                     "styles": [
@@ -645,17 +741,14 @@ def export_jianying_draft(
         {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True, "name": "", "segments": video_segments, "type": "video"}
     ]
     for label, segments in (("本地特效", local_effect_segments), ("本地转场", local_transition_segments)):
-        if segments:
+        for lane in _separate_lanes(segments):
             tracks.append({"attribute": 0, "flag": 2, "id": _uid(), "is_default_name": False,
-                           "name": label, "segments": segments, "type": "video"})
-    if effect_segments_1:
-        tracks.append(
-            {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True, "name": "", "segments": effect_segments_1, "type": "effect"}
-        )
-    if effect_segments_2:
-        tracks.append(
-            {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True, "name": "", "segments": effect_segments_2, "type": "effect"}
-        )
+                           "name": label, "segments": lane, "type": "video"})
+    for index, lane in enumerate(_separate_lanes(effect_segments)):
+        for segment in lane:
+            segment.update(render_index=11060 + index, track_render_index=1 + index)
+        tracks.append({"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True,
+                       "name": "", "segments": lane, "type": "effect"})
     if audio_segments:
         tracks.append(
             {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": False, "name": "分镜配音", "segments": audio_segments, "type": "audio"}
@@ -664,9 +757,9 @@ def export_jianying_draft(
         tracks.append(
             {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True, "name": "精剪配音", "segments": master_voice_segments, "type": "audio"}
         )
-    if sfx_segments:
+    for lane in _separate_lanes(sfx_segments):
         tracks.append(
-            {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True, "name": "SFX", "segments": sfx_segments, "type": "audio"}
+            {"attribute": 0, "flag": 0, "id": _uid(), "is_default_name": True, "name": "SFX", "segments": lane, "type": "audio"}
         )
     if bgm_segments:
         tracks.append(
@@ -818,6 +911,8 @@ def export_jianying_draft(
         "tm_duration": cursor_us,
     }
 
+    quality = (validate_draft(draft_content, styled_text_ids, styled_shot_ids)
+               if styled_shot_ids or styled_text_ids else None)
     with open(os.path.join(draft_dir, "draft_content.json"), "w", encoding="utf-8") as f:
         json.dump(draft_content, f, ensure_ascii=False, indent=2)
 
@@ -829,17 +924,19 @@ def export_jianying_draft(
 
     write_json_atomic(os.path.join(draft_dir, "comicstudio.json"), {"rows": studio_rows})
     LOGGER.info("Jianying draft exported; rows=%d panel_voice=%d duration=%.3fs",
-                len(video_segments), len(audio_segments), cursor_us / 1e6)
+                len(studio_rows), len(audio_segments), cursor_us / 1e6)
     return {
         "draft_name": draft_folder_name,
         "draft_dir": draft_dir,
         "total_duration": round(cursor_us / 1_000_000.0, 2),
-        "panel_count": len(video_segments),
+        "panel_count": len(studio_rows),
+        "segment_count": len(video_segments),
         "audio_count": len(audio_segments),
         "sfx_count": len(sfx_segments),
-        "effect_count": len(effect_segments_1) + len(effect_segments_2) + len(local_effect_segments),
+        "effect_count": len(effect_segments) + len(local_effect_segments),
         "transition_count": len(transition_materials) + len(local_transition_segments),
         "subtitle_count": len(text_segments),
+        **({"boss_quality": quality} if quality else {}),
     }
 
 
@@ -1107,7 +1204,10 @@ def import_jianying_draft(draft_folder, target_project_dir, project_name=None):
     if not visual_track:
         raise ValueError("该剪映草稿中没有可导入的主画面轨道")
     segs = sorted(visual_track["segments"], key=lambda s: int((s.get("target_timerange") or {}).get("start", 0)))
-    first_duration = int((segs[0].get("target_timerange") or {}).get("duration", 0))
+    aspect = (doc.get("canvas_config") or {}).get("ratio")
+    originals = list(_original_panels(segs, studio_rows, mats, aspect,
+                                     lambda mat: _resolve_local_file(mat, IMG_EXTS)))
+    first_duration = int((originals[0][0].get("target_timerange") or {}).get("duration", 0))
     master_source = None
     master_duration = 0
     for tr in tracks:
@@ -1135,7 +1235,8 @@ def import_jianying_draft(draft_folder, target_project_dir, project_name=None):
                 if af:
                     duration = int(trange.get("duration", 0))
                     full_voice = (tr_name in ("精剪配音", "主音频", "主配音") or
-                                  (len(segs) > 1 and start_us == 0 and duration > first_duration + 150_000
+                                  (tr_name != "分镜配音" and len(originals) > 1 and start_us == 0
+                                   and duration > first_duration + 150_000
                                    and len(tr.get("segments") or []) == 1))
                     if full_voice:
                         if master_source is None or duration > master_duration:
@@ -1153,8 +1254,7 @@ def import_jianying_draft(draft_folder, target_project_dir, project_name=None):
 
     panels = []
     last_end = 0
-    aspect = (doc.get("canvas_config") or {}).get("ratio")
-    for idx, seg in enumerate(segs):
+    for idx, (seg, remap) in enumerate(originals):
         trange = seg.get("target_timerange") or {}
         t_start = int(trange.get("start", 0))
         t_dur = int(trange.get("duration", 3_500_000))
@@ -1188,7 +1288,7 @@ def import_jianying_draft(draft_folder, target_project_dir, project_name=None):
         cues = [dict(text=tx, start=(at-t_start)/1e6, end=min(at+length-t_start, t_dur)/1e6)
                 for at, length, tx in sorted(texts) if t_start <= at < t_start+t_dur and length > 0]
         panel_text = "\n".join(cue["text"] for cue in cues)
-        remap = studio_rows.get(seg.get("id"), {}) if isinstance(studio_rows, dict) else {}
+        cues, panel_text = original_captions(remap, cues, panel_text)
         native = {"clip": seg.get("clip"), "keyframes": seg.get("common_keyframes"),
                   "aspect": aspect, "duration_us": t_dur}
 
@@ -1200,7 +1300,7 @@ def import_jianying_draft(draft_folder, target_project_dir, project_name=None):
                 "orig_image_path": dst_img,
                 "text": panel_text,
                 **({"caption_cues": cues, "caption_source_text": panel_text}
-                   if len(cues) > 1 or (cues and len(split_caption(panel_text)) == 1) else {}),
+                   if len(cues) > 1 or (cues and (is_boss(remap) or len(split_caption(panel_text)) == 1)) else {}),
                 "duration": dur_sec,
                 "duration_source": "draft",
                 "gap_before": gap_before,
@@ -1213,10 +1313,19 @@ def import_jianying_draft(draft_folder, target_project_dir, project_name=None):
                 "transition": "点击选择",
                 "sfx": "点击选择",
                 "jianying_motion": native,
-                **{key: remap[key] for key in ("keyframe", "effect", "transition", "sfx",
+                **{key: remap[key] for key in ("keyframe", "effect", "transition", "sfx", "motion_plan",
                                               "sfx_key", "subject_fx", "subject_fy", "subject_override", "track_subject", "framing_review", "direction_locks") if key in remap},
             }
         )
+
+        if "direction_plan" in remap:
+            panel = panels[-1]
+            panel.pop("jianying_motion")
+            panel["direction_plan"] = remap["direction_plan"]
+            if not (direction_plan.rebind_plan(panel, aspect) and
+                    direction_plan.motion_segments(panel, panel["width"], panel["height"], dur_sec, aspect)):
+                panel.pop("direction_plan", None)
+                panel["jianying_motion"] = native
 
     final_name = (project_name or folder.name).strip() or "导入剪映草稿"
     LOGGER.info("Jianying storyboard import prepared; panels=%d missing_media=%d voice_track=%s",

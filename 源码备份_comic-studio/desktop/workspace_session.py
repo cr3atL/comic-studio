@@ -12,21 +12,26 @@ from PyQt6.QtCore import QObject, QThread, QTimer
 
 from config import write_json_atomic
 from diagnostics import LOGGER
+from engines.project_store import save_project, workspace_position_path
 
 
 class _WorkspaceWriter(QThread):
-    def __init__(self, directory, document, position, parent):
+    def __init__(self, directory, document, position, parent, revision=None):
         super().__init__(parent)
         self.directory = directory
         self.document = document
+        self.revision = revision
+        self.saved_revision = None
         self.position = position
         self.error = ""
 
     def run(self):
         try:
             if self.document is not None:
-                write_json_atomic(self.directory / "project.json", self.document)
-            write_json_atomic(self.directory / "workspace.json", self.position)
+                self.saved_revision = save_project(self.directory.parent, self.document, self.revision)
+            with workspace_position_path(self.directory.parent, self.directory.name) as position:
+                if position is not None:
+                    write_json_atomic(position, self.position)
         except Exception as exc:
             LOGGER.exception("Workspace save failed; project=%s", self.directory.name)
             self.error = str(exc) or type(exc).__name__
@@ -96,6 +101,7 @@ class WorkspaceSession(QObject):
             self._final_storyboard = self.storyboard.workspace_position()
             self.splitter.setEnabled(False)
             self._document = deepcopy(self.storyboard.pending_exit_document())
+            self._revision = self.storyboard._project_revision
         except Exception as exc:
             self._complete(str(exc), final=True)
             return
@@ -147,10 +153,14 @@ class WorkspaceSession(QObject):
                 if not final and position == self._last:
                     return
                 writer = self._writer = _WorkspaceWriter(
-                    self.directory, self._document if final else None, position, self)
+                    self.directory, self._document if final else None, position, self,
+                    revision=self._revision if final else None)
 
                 def written():
                     self._writer = None
+                    # A failed position save must not make a retry conflict with our own project write.
+                    if writer.saved_revision:
+                        self.storyboard._project_revision = writer.saved_revision
                     writer.deleteLater()
                     if not writer.error:
                         self._last = position

@@ -5,6 +5,10 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from engines.captions import panel_cues
+from engines.boss_export import export_cues
+from engines.boss_style import SOUNDS, is_boss, sound_volume
+from engines import direction_plan
+from engines.directed_export import event_range, panel_events, shot_ranges
 from engines.smart_director import ASPECT_MAP, panel_motion, get_local_visual, get_sfx_file_path, transition_sides
 
 FPS = 24
@@ -53,9 +57,16 @@ def _split_lines(text, font, max_pixels):
     return lines
 
 
-def draw_caption_overlay(canvas, text, fonts_dir=None, position="bottom", size=44, color="#FFFFFF"):
+def draw_caption_overlay(canvas, text, fonts_dir=None, position="bottom", size=44, color="#FFFFFF", *, single=False):
     font = _find_font(fonts_dir, size)
-    lines = _split_lines(text, font, int(canvas.width * 0.88))
+    if single:
+        width = font.getlength(text)
+        if width > canvas.width*.86:
+            size = max(1, int(size*canvas.width*.86/width))
+            font = _find_font(fonts_dir, size)
+        lines = [text]
+    else:
+        lines = _split_lines(text, font, int(canvas.width * 0.88))
     if not lines:
         return
     draw = ImageDraw.Draw(canvas)
@@ -128,7 +139,7 @@ def export_srt_file(panels, output_srt, default_duration=3.5, master_voice_path=
             continue
         cursor += max(0.,float(panel.get("gap_before") or 0))
         duration = panel_duration(panel, default_duration)
-        for cue in panel_cues(panel, duration, master_voice_path, cursor):
+        for cue in export_cues(panel, panel_cues(panel, duration, master_voice_path, cursor)):
             start, stop = (_format_srt_clock(cursor+cue[key]) for key in ("start","end"))
             blocks.append(f"{len(blocks)+1}\n{start} --> {stop}\n{cue['text']}\n")
         cursor += duration
@@ -184,7 +195,7 @@ def _run_ffmpeg(cmd, timeout=600):
         raise RuntimeError(f"FFmpeg 渲染失败：{err[-600:]}")
 
 
-def _caption_sequence(cues, size, directory, fonts_dir):
+def _caption_sequence(cues, size, directory, fonts_dir, *, single=False):
     blank = Image.new("RGBA", size)
     blank.save(os.path.join(directory, "cap_blank.png"))
     lines = ["ffconcat version 1.0"]
@@ -195,7 +206,7 @@ def _caption_sequence(cues, size, directory, fonts_dir):
         if cue["start"] > previous:
             item("cap_blank.png", cue["start"]-previous)
         overlay = blank.copy()
-        draw_caption_overlay(overlay, cue["text"], fonts_dir, size=max(26,round(min(size)*.048)))
+        draw_caption_overlay(overlay, cue["text"], fonts_dir, size=max(26,round(min(size)*.048)), single=single)
         name = f"cap_{i}.png"
         overlay.save(os.path.join(directory,name))
         item(name,cue["end"]-cue["start"])
@@ -207,44 +218,74 @@ def _caption_sequence(cues, size, directory, fonts_dir):
     return path
 
 
-def _motion_filter(image_path, panel, size, duration, frames, aspect, speed, index, directory):
+def _motion_filter(im, plan, size, frames, directory, plate_index):
     # A bounded source plate avoids zoompan's 10x zoom ceiling on very long strips.
     w,h = size
-    with Image.open(image_path) as im:
-        iw,ih = im.size
-        _,plan = panel_motion(panel,iw,ih,duration,aspect,speed=speed,index=index)
-        props = {t["property_type"]:t["points"] for t in plan["keyframes"]}
-        scale = props.get("KFTypeScaleX",[(0.,plan["scale"])])
-        tx = props.get("KFTypePositionX",[(0.,plan["tx"])])
-        ty = props.get("KFTypePositionY",[(0.,plan["ty"])])
-        cover_fit = min(w/iw,h/ih)
-        boxes = []
-        for (_,sc),(_,x),(_,y) in zip(scale,tx,ty):
-            vw,vh=w/(cover_fit*sc),h/(cover_fit*sc)
-            left,top=(iw-vw*(1+x))/2,(ih-vh*(1-y))/2
-            boxes.append((left,top,left+vw,top+vh))
-        x0,y0=math.floor(min(b[0] for b in boxes)),math.floor(min(b[1] for b in boxes))
-        x1,y1=math.ceil(max(b[2] for b in boxes)),math.ceil(max(b[3] for b in boxes))
-        # Keep pixel aspect exactly 1 by padding in integral units of the canvas ratio.
-        common=math.gcd(w,h)
-        aw,ah=w//common,h//common
-        units=math.ceil(max((x1-x0)/aw,(y1-y0)/ah))
-        pw,ph=units*aw,units*ah
-        plate=im.crop((x0,y0,x0+pw,y0+ph)).convert("RGB")
-        plate_path=os.path.join(directory,"camera.png")
-        plate.save(plate_path,compress_level=1)
+    iw,ih = im.size
+    props = {t["property_type"]:t["points"] for t in plan["keyframes"]}
+    scale = props.get("KFTypeScaleX",[(0.,plan["scale"])])
+    tx = props.get("KFTypePositionX",[(0.,plan["tx"])])
+    ty = props.get("KFTypePositionY",[(0.,plan["ty"])])
+    cover_fit = min(w/iw,h/ih)
+    boxes = []
+    for (_,sc),(_,x),(_,y) in zip(scale,tx,ty):
+        vw,vh=w/(cover_fit*sc),h/(cover_fit*sc)
+        left,top=(iw-vw*(1+x))/2,(ih-vh*(1-y))/2
+        boxes.append((left,top,left+vw,top+vh))
+    x0,y0=math.floor(min(b[0] for b in boxes)),math.floor(min(b[1] for b in boxes))
+    x1,y1=math.ceil(max(b[2] for b in boxes)),math.ceil(max(b[3] for b in boxes))
+    # Keep pixel aspect exactly 1 by padding in integral units of the canvas ratio.
+    common=math.gcd(w,h)
+    aw,ah=w//common,h//common
+    units=math.ceil(max((x1-x0)/aw,(y1-y0)/ah))
+    pw,ph=units*aw,units*ah
+    plate=im.crop((x0,y0,x0+pw,y0+ph)).convert("RGB")
+    plate_path=os.path.join(directory,f"camera_{plate_index}.png")
+    plate.save(plate_path,compress_level=1)
     def expression(points):
-        value=f"{points[-1][1]:.9f}"
-        for (a,va),(b,vb) in reversed(list(zip(points,points[1:]))):
-            if va==vb and value==f"{va:.9f}":
-                continue
-            slope=(vb-va)/max(1e-9,b-a)
-            value=f"if(lt(on/{FPS},{b:.9f}),{va:.9f}+({slope:.9f})*(on/{FPS}-{a:.9f}),{value})"
-        return value
+        # A linear chain of nested if()s overflows FFmpeg's parser on dense tracks.
+        def piece(lo, hi):
+            if lo == hi:
+                a, va = points[lo]
+                if lo == len(points) - 1 or va == points[lo+1][1]:
+                    return f"{va:.9f}"
+                b, vb = points[lo + 1]
+                slope = (vb - va) / max(1e-9, b - a)
+                return f"{va:.9f}+({slope:.9f})*max(0,on/{FPS}-{a:.9f})"
+            mid = (lo + hi + 1) // 2
+            left, right = piece(lo, mid - 1), piece(mid, hi)
+            if left == right:
+                return left
+            return f"if(lt(on/{FPS},{points[mid][0]:.9f}),{left},{right})"
+        return piece(0, len(points)-1)
     z=f"({pw*cover_fit/w:.10f})*({expression(scale)})"
     x=f"{iw/2-x0:.6f}-(1+({expression(tx)}))*iw/zoom/2"
     y=f"{ih/2-y0:.6f}-(1-({expression(ty)}))*ih/zoom/2"
-    return plate_path,f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={w}x{h}:fps={FPS},setsar=1"
+    return plate_path,f"zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={w}x{h}:fps={FPS},setsar=1"
+
+
+def _video_inputs(cmd, panel, size, duration, frames, aspect, speed, index, directory):
+    """Use one still per camera movement. All other tracks run once per panel."""
+    image_path = panel.get("image_path") or ""
+    if not os.path.isfile(image_path):
+        cmd += ["-f", "lavfi", "-i", f"color=c=0x1e293b:s={size[0]}x{size[1]}:r={FPS}"]
+        return "[0:v]setsar=1", 1
+    chains = []
+    with Image.open(image_path) as image:
+        shots = direction_plan.motion_segments(panel, *image.size, duration, aspect)
+        if not shots:
+            _, plan = panel_motion(panel, *image.size, frames / FPS, aspect, speed=speed, index=index)
+            shots = [{"end": duration, "motion": plan}]
+        for i, (_, count, shot) in enumerate(shot_ranges(shots, frames, FPS)):
+            plate, chain = _motion_filter(image, shot["motion"], size, count, directory, i)
+            cmd += ["-framerate", str(FPS), "-i", plate]
+            chains.append(f"[{i}:v]{chain}")
+    if len(chains) == 1:
+        return chains[0], 1
+    # Reset timestamps after concat to avoid cumulative rounding for one-frame cuts.
+    parts = "".join(f"{chain}[shot{i}];" for i, chain in enumerate(chains))
+    parts += "".join(f"[shot{i}]" for i in range(len(chains)))
+    return parts + f"concat=n={len(chains)}:v=1:a=0,settb=1/{FPS},setpts=N", len(chains)
 
 
 def _render_panel_segment(
@@ -257,41 +298,42 @@ def _render_panel_segment(
     include_subtitles=True,
     fonts_dir=None,
     overlays=(),
-    aspect="4:3", speed=1., index=0, master_path=None, timeline_offset=0.,
+    aspect="4:3", speed=1., index=0, master_path=None, timeline_offset=0., default_duration=3.5,
 ):
     w, h = size
     dur = frames / float(FPS)
     cmd = [ffmpeg_exe, "-hide_banner", "-loglevel", "error", "-y", "-filter_complex_threads", "2"]
 
-    img_path = panel.get("image_path") or ""
-    if img_path and os.path.isfile(img_path):
-        plate, chain = _motion_filter(img_path,panel,size,dur,frames,aspect,speed,index,tmp_dir)
-        cmd += ["-loop", "1", "-framerate", str(FPS), "-i", plate]
-    else:
-        chain = "setsar=1"
-        cmd += ["-f", "lavfi", "-i", f"color=c=0x1e293b:s={w}x{h}:r={FPS}"]
-
+    duration = panel_duration(panel, default_duration)
+    filt, voice_idx = _video_inputs(cmd, panel, size, duration, frames, aspect, speed, index, tmp_dir)
     audio_path = panel.get("audio_path") or ""
     if audio_path and os.path.isfile(audio_path):
         cmd += ["-i", audio_path]
     else:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
 
-    sfx_path = None
-    sfx_key = panel.get("sfx_key") or ""
-    if sfx_key:
-        sfx_path, _ = get_sfx_file_path(sfx_key)
-    if not sfx_path:
-        sfx_label = (panel.get("sfx") or "").strip()
-        if sfx_label and sfx_label not in ("点击选择", "无"):
-            sfx_path, _ = get_sfx_file_path(sfx_label)
-    if sfx_path and os.path.isfile(sfx_path):
-        cmd += ["-i", sfx_path]
-    else:
-        sfx_path = None
+    input_idx = voice_idx + 1
+    sfx_filters = []
+    for event in panel_events(panel, duration, "sfx"):
+        path, info = get_sfx_file_path(event["key"] or event["label"])
+        if not path and event["key"] and event["label"]:
+            path, info = get_sfx_file_path(event["label"])
+        if not path or not os.path.isfile(path):
+            if is_boss(panel) and event["directed"] and event["key"] in SOUNDS:
+                raise ValueError("V2 音效文件缺失，请恢复音效或重新编排。")
+            continue
+        chain = f"[{input_idx}:a]volume={sound_volume(panel, info, .55)}"
+        if event["directed"]:
+            media_duration = (info or {}).get("duration") or 1.2
+            delay, length = event_range(event, frames * 48000 // FPS, 48000, media_duration)
+            if not length:
+                continue
+            chain += (f",aresample=48000,atrim=end_sample={length},asetpts=PTS-STARTPTS,"
+                      f"adelay={delay}S:all=1")
+        cmd += ["-i", path]
+        sfx_filters.append(chain + f"[fx{len(sfx_filters)}];")
+        input_idx += 1
 
-    filt = "[0:v]" + chain
-    input_idx = 3 if sfx_path else 2
     for asset, source_start, start, length, cover in overlays:
         cmd += ["-i", asset["path"]]
         scaling = f"scale={w}:{h}:force_original_aspect_ratio={'increase' if cover else 'decrease'}"
@@ -304,20 +346,28 @@ def _render_panel_segment(
         )
         input_idx += 1
 
-    cues = panel_cues(panel,dur,master_path,timeline_offset,ffmpeg_exe) if include_subtitles else []
+    cues = export_cues(panel, panel_cues(panel, dur, master_path, timeline_offset, ffmpeg_exe)) if include_subtitles else []
     if cues:
-        sequence = _caption_sequence(cues,size,tmp_dir,fonts_dir)
+        sequence = _caption_sequence(cues, size, tmp_dir, fonts_dir, single=is_boss(panel))
         cmd += ["-f","concat","-safe","0","-i",sequence]
         filt += f"[base];[base][{input_idx}:v]overlay=0:0"
 
-    filt += "[v];[1:a]aresample=48000,aformat=channel_layouts=stereo,apad"
-    if sfx_path:
-        filt += "[voice];[2:a]volume=0.55[fx];[voice][fx]amix=inputs=2:duration=first:normalize=0"
+    filt += f"[v];[{voice_idx}:a]aresample=48000,aformat=channel_layouts=stereo,apad"
+    if sfx_filters:
+        filt += "[voice];" + "".join(sfx_filters)
+        filt += "[voice]" + "".join(f"[fx{i}]" for i in range(len(sfx_filters)))
+        filt += f"amix=inputs={len(sfx_filters)+1}:duration=first:normalize=0"
     filt += "[a]"
 
+    # Dense camera tracks can exceed the Windows command-line limit.
+    if len(filt) > 12000:
+        script = os.path.join(tmp_dir, "camera.ffscript")
+        with open(script, "w", encoding="ascii") as stream:
+            stream.write(filt)
+        cmd += ["-/filter_complex", script]
+    else:
+        cmd += ["-filter_complex", filt]
     cmd += [
-        "-filter_complex",
-        filt,
         "-map",
         "[v]",
         "-map",
@@ -332,24 +382,40 @@ def _render_panel_segment(
         "20",
         "-pix_fmt",
         "yuv420p",
+        # Lossless temporary audio avoids AAC priming at every cut. Encode AAC once below.
         "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
+        "alac",
+        "-sample_fmt",
+        "s16p",
         seg_out,
     ]
-    _run_ffmpeg(cmd, timeout=max(300, int(dur) * 8))
+    timeout = max(300, int(dur) * 8)
+    try:
+        _run_ffmpeg(cmd, timeout=timeout)
+    except RuntimeError as exc:
+        if "-/filter_complex" not in cmd or "Unrecognized option '/filter_complex'" not in str(exc):
+            raise
+        # Older standalone FFmpeg builds predate the generic read-option-from-file syntax.
+        cmd[cmd.index("-/filter_complex")] = "-filter_complex_script"
+        _run_ffmpeg(cmd, timeout=timeout)
 
 
-def _plan_local_overlays(timeline):
+def _plan_local_overlays(timeline, default_duration=3.5, unsupported=None):
     overlays = [[] for _ in timeline]
     for idx, (panel, start, stop) in enumerate(timeline):
         if panel is None:
             continue
         frames = stop - start
-        effect = get_local_visual("effect", (panel.get("effect") or "").strip())
-        if effect:
-            overlays[idx].insert(0, (effect, 0, 0, min(frames, round(effect["duration"] * FPS)), False))
+        duration = panel_duration(panel, default_duration)
+        for event in panel_events(panel, duration, "effect"):
+            effect = get_local_visual("effect", event["label"])
+            if not effect:
+                if unsupported is not None:
+                    unsupported.add(event["label"])
+                continue
+            offset, length = event_range(event, frames, FPS, effect["duration"])
+            if length:
+                overlays[idx].append((effect, 0, offset, length, False))
         transition = get_local_visual("transition", (panel.get("transition") or "").strip())
         if idx == 0 or not transition or timeline[idx - 1][0] is None:
             continue
@@ -387,15 +453,18 @@ def export_mp4_video(
     output_dir = os.path.dirname(os.path.abspath(output_mp4))
     os.makedirs(output_dir, exist_ok=True)
 
+    if bgm_volume == .10 and any(p and is_boss(p) for p, _, _ in timeline):
+        bgm_volume = .08
     total_frames = timeline[-1][2]
     panel_count = sum(panel is not None for panel, _, _ in timeline)
-    overlays = _plan_local_overlays(timeline)
+    unsupported = set()
+    overlays = _plan_local_overlays(timeline, default_duration, unsupported)
     with tempfile.TemporaryDirectory(prefix="cs_mp4_", dir=output_dir) as tmp_dir:
         concat_lines = []
         for idx, (panel, start, stop) in enumerate(timeline):
             if progress_cb:
                 progress_cb(idx + 1, len(timeline), f"🎬 正在渲染第 {idx + 1} / {len(timeline)} 段...")
-            seg_name = f"seg_{idx:05d}.mp4"
+            seg_name = f"seg_{idx:05d}.mov"
             seg_path = os.path.join(tmp_dir, seg_name)
             _render_panel_segment(
                 panel=panel or {"keyframe": "none"},
@@ -407,9 +476,9 @@ def export_mp4_video(
                 include_subtitles=include_subtitles,
                 fonts_dir=fonts_dir,
                 overlays=overlays[idx], aspect=aspect, speed=speed_scale, index=idx,
-                master_path=master_voice_path, timeline_offset=start/FPS,
+                master_path=master_voice_path, timeline_offset=start/FPS, default_duration=default_duration,
             )
-            concat_lines.append(f"file '{seg_name}'")
+            concat_lines.append(f"file '{seg_name}'\nduration {(stop-start)/FPS:.9f}")
 
         list_txt = os.path.join(tmp_dir, "concat.txt")
         with open(list_txt, "w", encoding="ascii") as f:
@@ -451,7 +520,7 @@ def export_mp4_video(
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
             ]
         else:
-            cmd += ["-c", "copy"]
+            cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k"]
 
         staged_mp4 = os.path.join(tmp_dir, "output.mp4")
         cmd += ["-movflags", "+faststart", staged_mp4]
@@ -460,6 +529,7 @@ def export_mp4_video(
 
     return {
         "mp4_path": output_mp4,
+        "unsupported_effects": sorted(unsupported),
         "panel_count": panel_count,
         "total_duration": round(total_frames / float(FPS), 2),
         "resolution": f"{size[0]}x{size[1]}",

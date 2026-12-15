@@ -214,6 +214,36 @@ class WorkspaceTests(unittest.TestCase):
         write_json_atomic(path, doc)
         self.assertEqual(self.open(0).selected_panel_id, doc["panels"][index]["id"])
 
+    def test_conflict_preserves_pending_text_for_autosave_and_exit(self):
+        from engines.project_store import load_project, save_project
+        board = self.open(0)
+        pid = self.ids[0]
+        changed, revision = load_project(self.root, pid)
+        changed["panels"][0]["text"] = "网页端已保存"
+        save_project(self.root, changed, revision)
+        editor = board.row_widgets[board.selected_panel_id].txt_script
+        editor.setPlainText("桌面端未保存")
+        with patch("desktop.project_conflict.resolve_conflict") as resolve:
+            self.assertFalse(board.flush_pending_save())
+            resolve.assert_called_once()
+            self.assertTrue(board._project_dirty)
+            with self.assertLogs(level="ERROR"):
+                self.win._return_to_lobby()
+                wait_until(lambda: not self.win.workspace.leaving)
+            self.assertTrue(board.isEnabled())
+            self.assertEqual(editor.toPlainText(), "桌面端未保存")
+            self.assertEqual(self.document(pid)["panels"][0]["text"], "网页端已保存")
+            board._project_dirty = False
+            board._save_timer.stop()
+
+    def test_archive_while_reading_does_not_recreate_workspace(self):
+        from engines.project_store import archive_projects
+        self.open(0)
+        archive_projects(self.root, [self.ids[0]])
+        self.win._return_to_lobby()
+        wait_until(lambda: self.win.workspace is None)
+        self.assertFalse((self.root / self.ids[0]).exists())
+
     def test_disk_error_blocks_switch_and_preserves_text_for_retry(self):
         board = self.open(0)
         pid = board.selected_panel_id

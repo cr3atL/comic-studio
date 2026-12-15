@@ -1,0 +1,65 @@
+{
+  "assets": {
+    "ComicStudio-1.3.0-windows-x64-portable.zip": {
+      "sha256": "0c52162a6d598b31d143cfaa1f62c9ea3d2dc76b42eac6d5628ed2920aa44c72",
+      "size": 976797916
+    },
+    "comicstudio-media-v1.3.0.zip": {
+      "sha256": "c41997fdb10061403c6155d26f4c3eebd21cb6831c8a93307d982ca7f1a312f0",
+      "size": 43273701
+    },
+    "comicstudio-ocr-v1.3.0.zip": {
+      "sha256": "50a65e2daf057ad8d3924c87997890973df83bfdbcaa03d9516ff80347bbddb3",
+      "size": 46289120
+    },
+    "official_assets.json": {
+      "sha256": "eb7f0f9ad02ac56c4d5c920e15d2fe1df89e69d8e18f15570cbe58d45b19da45",
+      "size": 16562
+    }
+  },
+  "commit": "48b4c51effb9d94a482592c14f27eca4ef965b02",
+  "contracts": {
+    "release_public_key.pem": "4b0cdda72ff03f569156511d3443ab6d991b93ca46a69b87e67a9aebee80ec4a",
+    "requirements.txt": "8ac60fe0a71143de521061174f944636b91ca88e93903bea693447be29f344a8",
+    "update_launcher.cs": "cb7c8555f6600252e19f3e15da8a1234b40e028ba2e9398cf3eaa41621a47a30"
+  },
+  "groups": {
+    "_internal": {
+      "files": 2926,
+      "sha256": "2ea0f316dd4dffe886a0e25a0bd2560a885dbc7fce06680f2eac6ef18da5b602"
+    },
+    "assets": {
+      "files": 91,
+      "sha256": "35785164d44379ef3e6c49b0b36263ee9b8e0d30c0ddb039d1f6f50d9f24e964"
+    },
+    "licenses": {
+      "files": 13,
+      "sha256": "b17c3cba8156fe264979e876bbd6b0a949dad8344eb5087946b65f6a3217843b"
+    },
+    "tools/ffmpeg": {
+      "files": 3,
+      "sha256": "f9dd2c58504cf42d3b672648f3ca4f86c7b1160036031ffe2143db10ac6b3e1f"
+    },
+    "tools/fonts": {
+      "files": 6,
+      "sha256": "88334124b0587285c4127796fe51cf4aa5d41681f2054958d6536d41050b88c1"
+    },
+    "tools/lama_model": {
+      "files": 1,
+      "sha256": "201b4f1230d52a2edaeaabbdc5857e22188de1ae8c834abdac10387530798370"
+    },
+    "tools/lama_worker": {
+      "files": 1741,
+      "sha256": "0017d8f1855c175cbd6c024169461bcc7cf137c40f69327d439ddf3de5bb7982"
+    },
+    "tools/piper": {
+      "files": 366,
+      "sha256": "1be48bd8b73584cf1f4a7b147aca231a249f3651aacc22e6e71b24d4e04e2d81"
+    },
+    "tools/realesrgan": {
+      "files": 13,
+      "sha256": "a1672c6c1d54be2f814de58f196815f3750a2d4e0b30e45887657fffa5175ddb"
+    }
+  },
+  "version": "1.3.0"
+}

@@ -237,7 +237,20 @@ def _tight_trim_box(arr, x1, y1, x2, y2, std_thresh=8.0, edge_thresh=2.4, pad=2)
     return int(nx1), int(ny1), int(nx2), int(ny2)
 
 
-def _split_side_by_side(arr, x1, y1, x2, y2, std_thresh=8.0, edge_thresh=2.4):
+def _framed_gap(strip, start, end):
+    """Require visible boundaries on both sides, not just empty space between subjects."""
+    if start == 0 or end >= len(strip):
+        return False
+    stride = max(1, strip.shape[1] // 256)
+    reference = strip[(start + end) // 2, ::stride].astype(np.int16)
+    for band in (strip[max(0, start-5):start], strip[end:end+5]):
+        delta = np.abs(band[:, ::stride].astype(np.int16) - reference)
+        if np.mean(delta.max(axis=(0, 2)) > 24) < .52:
+            return False
+    return True
+
+
+def _split_side_by_side(arr, x1, y1, x2, y2, std_thresh=8.0, edge_thresh=2.4, *, framed_only=False):
     """
     检测同一横带内是否存在左右并排两格/多格（中间有清晰纯色竖向分格缝），
     若有则返回拆分并各自紧贴裁边后的矩形列表，否则返回单个矩形。
@@ -262,6 +275,8 @@ def _split_side_by_side(arr, x1, y1, x2, y2, std_thresh=8.0, edge_thresh=2.4):
 
     cuts = [0]
     for s, e in vruns:
+        if framed_only and not _framed_gap(sub.transpose(1, 0, 2), s, e):
+            continue
         mid = (s + e) // 2
         if mid - cuts[-1] >= max(120, int(bw * 0.20)):
             cuts.append(mid)
@@ -280,6 +295,9 @@ def _split_side_by_side(arr, x1, y1, x2, y2, std_thresh=8.0, edge_thresh=2.4):
     for i in range(len(cuts) - 1):
         sx1 = x1 + cuts[i]
         sx2 = x1 + cuts[i + 1]
+        if framed_only:
+            boxes.append((sx1, y1, sx2, y2))
+            continue
         tx1, ty1, tx2, ty2 = _tight_trim_box(arr, sx1, y1, sx2, y2, std_thresh, edge_thresh)
         if (tx2 - tx1) >= 100 and (ty2 - ty1) >= 70:
             boxes.append((tx1, ty1, tx2, ty2))
@@ -545,6 +563,8 @@ def slice_long_comic_array(
     sensitivity="standard",
     split_side_by_side=True,
     auto_trim_sides=True,
+    *,
+    preserve_continuous=True,
 ):
     """
     将拼接好的整话条漫长图（或本地漫画长图）按视觉分镜留白缝自动切成单格列表。
@@ -573,13 +593,32 @@ def slice_long_comic_array(
 
     # 1. 可选自动裁掉整条长图两侧的统一背景边
     cx1, cx2 = (detect_comic_column_bounds(arr) if auto_trim_sides else (0, w))
+    if preserve_continuous and (cx1 or cx2 != w):
+        # The browser-column detector may have picked just one of two large subjects.
+        # Keep edge content and full-bleed local pages, including the last 16 pixels.
+        outside = np.r_[0:cx1, cx2:w]
+        deviations = _col_metrics(arr)[0]
+        if (cx1 < 2 or cx2 >= w - 16 or abs(cx1 + cx2 - w) > .14 * w
+                or np.count_nonzero(deviations[outside] > 8) > .06 * w):
+            cx1, cx2 = 0, w
+        else:
+            # A continuous page column has a sustained edge against the web backdrop.
+            sample = arr[::max(1, h//256)].astype(np.int16)
+            support = [np.mean(np.max(np.abs(sample[:, x] - sample[:, outer]), axis=1) > 20)
+                       for x, outer in ((cx1+1, 0), (cx2-2, w-17))]
+            if min(support) < .42:
+                cx1, cx2 = 0, w
     strip = arr[:, cx1:cx2]
     sh, sw = strip.shape[:2]
 
     # 2. 逐行计算留白/黑边/纯色分格缝，直接提取非留白内容区间（彻底避免白缝接黑缝时互相粘连）
-    r_std, r_edge, _ = _row_metrics_chunked(strip)
+    r_std, r_edge, r_mean = _row_metrics_chunked(strip)
     is_gutter = (r_std <= std_t) & (r_edge <= edge_t)
+    if preserve_continuous:
+        is_gutter &= (r_mean.min(axis=1) > 225) | (r_mean.max(axis=1) < 30)
     gutters = _find_contiguous_runs(is_gutter, min_len=min_gutter)
+    if preserve_continuous:
+        gutters = [(s, e) for s, e in gutters if _framed_gap(strip, s, e)]
 
     gutter_mask = np.zeros(sh, dtype=bool)
     for gs, ge in gutters:
@@ -604,12 +643,12 @@ def slice_long_comic_array(
         else:
             merged_runs.append([cs, ce])
 
-    # 3. 若某一段超长（如无缝出血大长格），在最安静的低边缘行做兜底切分
+    # 3. 桌面筛选保留整张连续画面。仅旧版按高度切图接口使用固定上限。
     quiet_score = r_std + 2.5 * r_edge
     final_runs = []
     for rs, re in merged_runs:
         cur = rs
-        while re - cur > max_h:
+        while not preserve_continuous and re - cur > max_h:
             lo = cur + max(min_h, int(max_h * 0.45))
             hi = min(re - max(min_h // 2, 120), cur + max_h)
             if hi <= lo:
@@ -626,12 +665,16 @@ def slice_long_comic_array(
     for by1, by2 in final_runs:
         if by2 - by1 < 48:
             continue
-        tx1, ty1, tx2, ty2 = _tight_trim_box(arr, cx1, by1, cx2, by2, std_t, edge_t, pad=2)
+        if preserve_continuous:
+            tx1, ty1, tx2, ty2 = cx1, by1, cx2, by2
+        else:
+            tx1, ty1, tx2, ty2 = _tight_trim_box(arr, cx1, by1, cx2, by2, std_t, edge_t, pad=2)
         if (tx2 - tx1) < 60 or (ty2 - ty1) < 48:
             continue
 
         if split_side_by_side:
-            sub_boxes = _split_side_by_side(arr, tx1, ty1, tx2, ty2, std_t, edge_t)
+            sub_boxes = _split_side_by_side(arr, tx1, ty1, tx2, ty2, std_t, edge_t,
+                                            framed_only=preserve_continuous)
         else:
             sub_boxes = [(tx1, ty1, tx2, ty2)]
 
@@ -640,8 +683,11 @@ def slice_long_comic_array(
             if crop.shape[0] < 40 or crop.shape[1] < 40:
                 continue
             rec, tag = _classify_panel_quality(crop)
+            # A sparse drawing can still be a valid shot. Keep it selected with a warning.
+            if preserve_continuous and tag == "画面信息极少":
+                rec = True
             # 完全纯白/纯黑的极薄空条直接丢弃，不污染筛选列表
-            if not rec and tag == "疑似纯色过渡" and crop.shape[0] < 140:
+            if not preserve_continuous and not rec and tag == "疑似纯色过渡" and crop.shape[0] < 140:
                 continue
             panels.append(
                 {
@@ -692,7 +738,8 @@ def slice_comic_image(
             idx += 1
         return saved
 
-    panels = slice_long_comic_array(arr, sensitivity="standard", split_side_by_side=True, auto_trim_sides=trim_whitespace)
+    panels = slice_long_comic_array(arr, sensitivity="standard", split_side_by_side=True,
+                                    auto_trim_sides=trim_whitespace, preserve_continuous=False)
     for idx, p in enumerate(panels, 1):
         out_path = os.path.join(output_dir, f"{prefix}_{idx:03d}.png")
         p["image"].save(out_path, "PNG")

@@ -18,14 +18,13 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 from diagnostics import LOGGER, initialize, open_log_folder, qt_message
-from config import BASE_DIR, load_settings, get_tool_status
+from config import BASE_DIR, get_tool_status
 from comicstudio_version import APP_VERSION
 
 if __name__ == "__main__":
     if "--version" in sys.argv:
         print(APP_VERSION)
         sys.exit(0)
-    initialize(BASE_DIR, debug="--debug" in sys.argv)
 
 from PyQt6.QtCore import Qt, QEvent, QTimer, pyqtSignal, qInstallMessageHandler
 from PyQt6.QtGui import QShortcut, QKeySequence, QFont
@@ -38,10 +37,12 @@ from PyQt6.QtWidgets import (
     QStatusBar,
     QSizePolicy,
     QLabel,
+    QMessageBox,
     QPushButton,
     QMenu,
 )
 
+from desktop.data_location import TRIAL_ENV, prepare_startup_location
 from desktop.lobby_pane import LobbyPane
 from desktop.browser_pane import BrowserPane
 from desktop.storyboard_pane import StoryboardPane
@@ -169,10 +170,10 @@ class ComicStudioMainWindow(QMainWindow):
             "QComboBox::down-arrow{image:url(:/qt-project.org/styles/commonstyle/images/arrow-down-16.png);"
             "width:10px;height:10px;}"
         )
-        board = StoryboardPane(splitter, autoload=False)
-        board.status_message.connect(self._show_status)
         browser = None
         try:
+            board = StoryboardPane(splitter, autoload=False)
+            board.status_message.connect(self._show_status)
             if not board.open_project_by_id(pid):
                 splitter.deleteLater()
                 self.lobby_pane.refresh_projects()
@@ -237,6 +238,8 @@ class ComicStudioMainWindow(QMainWindow):
             self._save_then(switch)
 
     def has_running_task(self):
+        if getattr(self.lobby_pane, "backup_running", False):
+            return True
         modal = QApplication.activeModalWidget()
         while modal:
             if modal is self.stack:
@@ -369,6 +372,10 @@ class ComicStudioMainWindow(QMainWindow):
         self._show_status("已开启详细日志" if enabled else "已恢复普通日志")
 
     def closeEvent(self, event):
+        if getattr(self.lobby_pane, "backup_running", False):
+            self._show_status("请等待备份完成或取消备份后再退出")
+            event.ignore()
+            return
         if (not self._exiting and self.workspace is None and self.updater
                 and (self.updater.must_finish_before_exit or self.updater.phase == "prepare")):
             self._show_status("正在更新，请等待更新完成")
@@ -382,10 +389,18 @@ class ComicStudioMainWindow(QMainWindow):
             self._return_to_lobby()
 
 
+def _startup_error(exc):
+    LOGGER.error("Startup directory check failed: %s", exc)
+    if TRIAL_ENV not in os.environ:
+        QMessageBox.critical(None, "无法启动漫创工坊", str(exc))
+    return 1
+
+
 def main():
-    if "--diagnostics-check" in sys.argv:
+    if "--diagnostics-check" in sys.argv and TRIAL_ENV not in os.environ:
         import numpy as np
 
+        initialize(BASE_DIR, debug="--debug" in sys.argv)
         median = np.median(np.array([3, 1, 2], dtype=np.float32))
         LOGGER.info("Scroll slicer runtime check; numpy_median=%.1f", median)
         status = get_tool_status()
@@ -398,12 +413,24 @@ def main():
     app = QApplication([arg for arg in sys.argv if arg != "--debug"])
     app.setApplicationVersion(APP_VERSION)
 
-    data_dir = os.path.normcase(os.path.realpath(load_settings()["data_dir"]))
+    try:
+        selected = prepare_startup_location()
+        if selected is None:
+            return 0
+        if __name__ == "__main__":
+            # 诊断日志也会创建 data 目录，须在目录检查后再初始化。
+            initialize(BASE_DIR, debug="--debug" in sys.argv)
+    except (OSError, ValueError) as exc:
+        return _startup_error(exc)
+    data_dir = os.path.normcase(os.path.realpath(selected))
     location = hashlib.sha256(os.fsencode(data_dir)).hexdigest()[:16]
     instance_key = f"ComicStudio_SingleInstance_{location}"
     probe = QLocalSocket()
     probe.connectToServer(instance_key)
     if probe.waitForConnected(250):
+        if TRIAL_ENV in os.environ:
+            probe.disconnectFromServer()
+            return 1
         try:
             probe.write(b"DEBUG" if "--debug" in sys.argv else b"ACTIVATE")
             probe.flush()
@@ -492,8 +519,12 @@ def main():
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }
         """
     )
-    win = ComicStudioMainWindow()
-    win.connect_updates()
+    try:
+        win = ComicStudioMainWindow()
+        win.connect_updates()
+    except (OSError, ValueError) as exc:
+        ipc_server.close()
+        return _startup_error(exc)
 
     def _on_second_instance():
         sock = ipc_server.nextPendingConnection()

@@ -151,7 +151,7 @@ def main():
     shutil.copy2(program / u.LAUNCHER, root / u.LAUNCHER)
     shutil.copytree(SOURCE.parent / "_internal", root / "_internal")
     data = root / "自定义数据"
-    data.mkdir()
+    (data / "projects").mkdir(parents=True)
     (data / "自备素材.bin").write_bytes(b"sentinel")
     settings = json.dumps({"data_dir": str(data)})
     (root / "settings.json").write_text(settings, encoding="utf-8")

@@ -31,15 +31,24 @@ def _row_state(panel):
 
 
 class ProjectHistory:
+    @staticmethod
+    def valid_payload(saved):
+        if not isinstance(saved, dict) or saved.get("version") != 1:
+            return False
+        steps, cursor = saved.get("steps"), saved.get("cursor")
+        return (isinstance(steps, list) and len(steps) <= LIMIT and type(cursor) is int
+                and 0 <= cursor <= len(steps)
+                and all(isinstance(s, dict) and isinstance(s.get("label"), str)
+                        and isinstance(s.get("selection"), list) and len(s["selection"]) == 2
+                        and (isinstance(s.get("delta"), str)
+                             or isinstance(s.get("text"), list) and len(s["text"]) == 3)
+                        for s in steps))
+
     def __init__(self, project, saved=None, selected=None):
         self.steps = []
         self.cursor = 0
-        if isinstance(saved, dict) and saved.get("version") == 1:
-            steps, cursor = saved.get("steps"), saved.get("cursor")
-            if (isinstance(steps, list) and len(steps) <= LIMIT and isinstance(cursor, int)
-                    and 0 <= cursor <= len(steps)
-                    and all(isinstance(s, dict) and isinstance(s.get("label"), str) for s in steps)):
-                self.steps, self.cursor = steps, cursor
+        if self.valid_payload(saved):
+            self.steps, self.cursor = saved["steps"], saved["cursor"]
         self.reset_baseline(project, selected)
 
     def reset_baseline(self, project, selected):
@@ -170,6 +179,6 @@ class ProjectHistory:
             if "order" in diff:
                 rows = {pid: rows[pid] for pid in diff["order"][side]}
         candidate["panels"] = list(rows.values())
-        if candidate.get("id") != project["id"] or not rows:
+        if candidate.get("id") != project["id"] or (not rows and step["selection"][side] is not None):
             raise ValueError("工程历史记录不完整")
         return candidate, step["selection"][side], idx + side, step

@@ -100,6 +100,40 @@ class LobbyViewTests(unittest.TestCase):
             QTest.keyClick(self.pane.focusWidget() or self.pane, Qt.Key.Key_Tab)
         self.fail(f"Tab did not reach {target.accessibleName() or target.text()}")
 
+    def test_damaged_project_is_diagnosable_and_safe(self):
+        pid = self.project("漫画", "第一集", 1)
+        path = self.root / pid / "project.json"
+        original = path.read_bytes()
+        path.write_bytes(b"{")
+        self.pane.refresh_projects()
+        self.assertTrue(self.pane.failure_button.isVisible())
+        self.assertIn(pid, self.pane._failures)
+        self.assertNotEqual(self.pane.empty_label.text(), "作品库为空")
+        self.assertEqual(path.read_bytes(), b"{")
+        path.write_bytes(original)
+        self.pane.refresh_projects()
+        self.assertTrue(self.pane.failure_button.isHidden())
+        self.assertIn("漫画", self.pane.cards)
+
+    def test_stale_lobby_cannot_archive_another_edit(self):
+        pid = self.project("漫画", "第一集", 1)
+        self.pane.refresh_projects()
+        path = self.root / pid / "project.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with patch("desktop.lobby_pane._confirm_archive", return_value=True), \
+                patch("desktop.lobby_pane.QMessageBox.warning") as warning:
+            self.pane._on_delete_series("漫画")
+            warning.assert_called_once()
+        self.assertTrue(path.is_file())
+
+    def test_component_menu_connects_install_and_rollback(self):
+        action = next(a for a in self.pane.tools_button.menu().actions() if a.text() == "组件检查")
+        with patch("desktop.tool_health_dialog.ToolHealthDialog") as dialog:
+            action.trigger()
+            self.assertTrue(callable(dialog.call_args.kwargs["install"]))
+            self.assertTrue(callable(dialog.call_args.kwargs["rollback"]))
+            dialog.return_value.exec.assert_called_once()
+
     def test_empty_create_search_and_single_episode(self):
         self.assertEqual(self.pane.empty_action.text(), "新建作品")
         self.assertFalse(self.pane.new_button.isVisible())
@@ -177,7 +211,8 @@ class LobbyViewTests(unittest.TestCase):
             self.assertTrue(self.pane.rect().contains(QRect(target.mapTo(self.pane, QPoint()), target.size())))
         actions = self.pane.tools_button.menu().actions()
         self.assertEqual([a.text() for a in actions],
-                         ["音频剪气口", "图像处理", "翻译设置", "剪映草稿目录", "文案与改稿指南"])
+                         ["音频剪气口", "图像处理", "翻译设置", "剪映草稿目录", "备份与恢复",
+                          "选择作品库", "组件检查", "文案与改稿指南"])
         with patch("desktop.lobby_pane.QDesktopServices.openUrl", return_value=True) as opened:
             actions[-1].trigger()
         guide = Path(opened.call_args.args[0].toLocalFile())

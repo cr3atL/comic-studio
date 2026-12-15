@@ -1,5 +1,4 @@
 import os
-import json
 import hashlib
 import time
 import uuid
@@ -10,8 +9,8 @@ import zlib
 from pathlib import Path
 from PIL import Image
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QRectF, Qt, QThread, QTimer, pyqtSignal, QSize
-from PyQt6.QtGui import QKeySequence, QPixmap, QAction, QPainter, QPen, QColor, QCursor, QTextCursor, QIcon
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal, QSize
+from PyQt6.QtGui import QKeySequence, QAction, QCursor, QTextCursor
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -35,13 +34,13 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QToolButton,
     QSizePolicy,
-    QStyle,
-    QStyleOptionComboBox,
-    QStylePainter,
 )
 
-from config import load_settings, write_json_atomic
+from config import ensure_projects_root, load_settings, write_json_atomic
 from diagnostics import LOGGER
+from desktop.storyboard_widgets import (
+    KEYFRAME_ITEMS, TRANSITION_ITEMS, _local_visual_groups, _PanelRowWidget, _ProjectSelector,
+)
 from desktop.ai_workers import run_upscale, parse_srt_file
 from desktop.eraser_dialog import EraserDialog
 from desktop.panel_preview import PanelPreviewDialog
@@ -50,52 +49,21 @@ from engines.jianying import export_jianying_draft, export_jianying_pack, import
 from engines.mp4_exporter import panel_duration, export_mp4_video, export_srt_file, generate_cover_image
 from engines.typeset_tts import VOICE_PRESETS, generate_tts_batch
 from engines.handoff import export_handoff_zip, import_handoff_zip
-from engines.smart_director import ASPECT_MAP, auto_direct_panels, load_jianying_templates, panel_motion
+from engines.shot_sources import FULL, bind_slice, forget_source, sub_box
 from engines.audio_trim import trim_audio_breath_pauses
 from engines.desensitize import desensitize_image_file
 from engines.auto_cleaner import clean_comic_panel_file
 from engines.local_ocr import LocalComicOCR
-from engines.project_store import create_project, list_projects, make_blank_panel
+from engines.project_store import (
+    ProjectConflict, create_project, list_projects, load_project, make_blank_panel, project_media_dir, save_project,
+)
+from desktop.handoff_dialog import show_handoff_error
 from engines.project_history import CLEANUP_LABEL, HISTORY_KEY, ProjectHistory
 
 
 def _image_revision(panel):
     stat = os.stat(panel["image_path"])
     return [panel.get("image_rel") or panel["image_path"], stat.st_size, stat.st_mtime_ns]
-
-KEYFRAME_ITEMS = [
-    ("default", "点击选择"),
-    ("up", "向上匀速"),
-    ("down", "向下匀速"),
-    ("left", "向左匀速"),
-    ("right", "向右匀速"),
-    ("zoom_out", "拉远缩小"),
-    ("zoom_in", "推进放大"),
-    ("fast_drop_y", "快甩 · 竖"),
-    ("fast_whip_x", "快甩 · 横"),
-    ("fast_slam_zoom", "快砸 · 急缩"),
-    ("none", "无运镜"),
-]
-EFFECT_ITEMS = ["点击选择", "震动+幻影 II", "震动", "幻影 II", "震动屏闪", "波纹色差", "冲刺 III", "灵魂出窍", "模糊", "水波纹", "动感心跳", "无"]
-TRANSITION_ITEMS = ["点击选择", "震动 II", "放射", "竖向模糊", "叠化", "推近", "拉远", "泛光", "眨眼", "横向震动", "无"]
-
-
-def _local_visual_groups(kind):
-    groups = {}
-    for label, item in load_jianying_templates()["local_visuals"].get(kind, {}).items():
-        groups.setdefault(item["category"], []).append(label)
-    return groups
-
-
-def _sfx_choices():
-    labels = ["点击选择"]
-    groups = {}
-    for item in load_jianying_templates()["sfx_catalog"].values():
-        if item.get("category"):
-            groups.setdefault(item["category"], []).append(item["label"])
-        else:
-            labels.append(item["label"])
-    return labels + ["无"], groups
 
 
 class _BatchWorker(QThread):
@@ -124,467 +92,6 @@ class _BatchWorker(QThread):
             self.failed.emit(str(e))
 
 
-class _ScriptTextEdit(QTextEdit):
-    """支持 Ctrl+V 粘贴截图到当前行的文案输入框"""
-
-    image_pasted = pyqtSignal(QPixmap)
-    focused = pyqtSignal()
-
-    history_actions = ()
-
-    def event(self, event):
-        if self.history_actions and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
-            for action in self.history_actions:
-                if QKeySequence(event.keyCombination()) in action.shortcuts():
-                    event.accept()
-                    if event.type() == QEvent.Type.KeyPress and action.isEnabled():
-                        action.trigger()
-                    return True
-        return super().event(event)
-
-    def contextMenuEvent(self, event):
-        menu = self.createStandardContextMenu()
-        for action in menu.actions():
-            if action.objectName() in ("edit-undo", "edit-redo"):
-                menu.removeAction(action)
-        first = menu.actions()[0] if menu.actions() else None
-        for action in self.history_actions:
-            menu.insertAction(first, action)
-        menu.exec(event.globalPos())
-        menu.deleteLater()
-
-    def focusInEvent(self, event):
-        super().focusInEvent(event)
-        self.focused.emit()
-
-    def insertFromMimeData(self, source):
-        if source.hasImage():
-            img = source.imageData()
-            if img is not None:
-                pm = QPixmap.fromImage(img) if not isinstance(img, QPixmap) else img
-                if not pm.isNull():
-                    self.image_pasted.emit(pm)
-                    return
-        super().insertFromMimeData(source)
-
-
-_THUMB_CACHE = {}
-
-
-class _FocusPreview(QLabel):
-    def __init__(self, panel, aspect, speed, index):
-        super().__init__()
-        self.panel = dict(panel)
-        self.aspect, self.speed, self.index = aspect, speed, index
-        self.source = QPixmap(panel["image_path"])
-        self.thumb = self.source.scaled(660, 510, Qt.AspectRatioMode.KeepAspectRatio,
-                                        Qt.TransformationMode.SmoothTransformation)
-        self.setFixedSize(self.thumb.size())
-        self.setCursor(Qt.CursorShape.CrossCursor)
-        self.refresh()
-
-    def refresh(self):
-        if self.source.isNull():
-            return
-        iw, ih = self.source.width(), self.source.height()
-        cw,ch = ASPECT_MAP[self.aspect]
-        _,plan = panel_motion(self.panel,iw,ih,self.panel.get("duration") or 3.5,
-                              self.aspect,speed=self.speed,index=self.index)
-        props = {k["property_type"]:k["points"] for k in plan["keyframes"]}
-        frame = self.thumb.copy()
-        painter = QPainter(frame)
-        for step,color in ((-1,"#ffae44"),(0,"#00dcb3")):
-            def value(key, default):
-                return props[key][step][1] if key in props else default
-            sc=value("KFTypeScaleX",plan["scale"])
-            fit=min(cw/iw,ch/ih)*sc
-            w,h=cw/(fit*iw),ch/(fit*ih)
-            x=(1-w*(1+value("KFTypePositionX",plan["tx"])))/2
-            y=(1-h*(1-value("KFTypePositionY",plan["ty"])))/2
-            painter.setPen(QPen(QColor(color),2))
-            painter.drawRect(QRectF(x*frame.width(),y*frame.height(),w*frame.width(),h*frame.height()))
-        painter.end()
-        self.setPixmap(frame)
-
-    def mousePressEvent(self, event):
-        pt=event.position()
-        self.panel.pop("jianying_motion",None)
-        self.panel["subject_override"]=[pt.x()/self.width(),pt.y()/self.height()]
-        self.refresh()
-
-
-class _PanelRowWidget(QFrame):
-    selected = pyqtSignal(str)
-    request_preview = pyqtSignal(str)
-    insert_below = pyqtSignal(str)
-    delete_row = pyqtSignal(str)
-    move_row = pyqtSignal(str, int)
-    request_snip = pyqtSignal(str)
-    request_erase = pyqtSignal(str)
-    request_upscale = pyqtSignal(str)
-    request_revert = pyqtSignal(str)
-    request_clear_img = pyqtSignal(str)
-    paste_image = pyqtSignal(str, QPixmap)
-    changed = pyqtSignal(str)
-    text_edited = pyqtSignal(str)
-
-    def __init__(self, index, panel, parent=None):
-        super().__init__(parent)
-        self.panel = panel
-        self.panel_id = panel["id"]
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setObjectName("panelRow")
-
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(10, 10, 12, 10)
-        lay.setSpacing(10)
-
-        # 1. ID 列（精致圆形序号徽章 + 4 枚克制矢量图标按钮，悬停显色绝不刺眼）
-        col_id = QVBoxLayout()
-        col_id.setSpacing(4)
-        col_id.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
-        self.lbl_idx = QLabel(f"{index + 1:02d}")
-        self.lbl_idx.setFixedSize(26, 22)
-        self.lbl_idx.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_idx.setStyleSheet(
-            "background:#f1f5f9;color:#475569;font-weight:bold;font-size:11.5px;border-radius:6px;border:none;"
-        )
-        btn_add = QPushButton()
-        btn_up = QPushButton()
-        btn_dn = QPushButton()
-        btn_del = QPushButton()
-        row_icon_specs = (
-            (btn_add, "plus", "#059669", "#ecfdf5", "#6ee7b7", "在下方插入新行"),
-            (btn_up, "arrow_up", "#0284c7", "#f0f9ff", "#7dd3fc", "上移本行"),
-            (btn_dn, "arrow_down", "#0284c7", "#f0f9ff", "#7dd3fc", "下移本行"),
-            (btn_del, "trash", "#dc2626", "#fef2f2", "#fca5a5", "删除本行"),
-        )
-        for b, ico_nm, h_fg, h_bg, h_bd, tip in row_icon_specs:
-            b.setIcon(make_icon(ico_nm, "#64748b", 13, 1.85))
-            b.setIconSize(QSize(13, 13))
-            b.setFixedSize(24, 24)
-            b.setToolTip(tip)
-            b.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            b.setStyleSheet(
-                f"QPushButton{{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0px;margin:0px;}}"
-                f"QPushButton:hover{{background:{h_bg};border-color:{h_bd};}}"
-            )
-        btn_del.clicked.connect(lambda: self.delete_row.emit(self.panel_id))
-        btn_add.clicked.connect(lambda: self.insert_below.emit(self.panel_id))
-        btn_up.clicked.connect(lambda: self.move_row.emit(self.panel_id, -1))
-        btn_dn.clicked.connect(lambda: self.move_row.emit(self.panel_id, 1))
-
-        col_id.addWidget(self.lbl_idx)
-        col_id.addSpacing(2)
-        col_id.addWidget(btn_add)
-        col_id.addWidget(btn_up)
-        col_id.addWidget(btn_dn)
-        col_id.addWidget(btn_del)
-        col_id.addStretch()
-        id_wrap = QWidget()
-        id_wrap.setFixedWidth(34)
-        id_wrap.setStyleSheet("background:transparent;")
-        id_wrap.setLayout(col_id)
-        lay.addWidget(id_wrap)
-
-        # 2. 图片缩略图卡片（深色画布衬托漫画色彩 + 底部柔和快捷操作条）
-        img_box = QFrame()
-        img_box.setFixedSize(166, 156)
-        img_box.setStyleSheet("QFrame{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;}")
-        img_lay = QVBoxLayout(img_box)
-        img_lay.setContentsMargins(4, 4, 4, 4)
-        img_lay.setSpacing(4)
-
-        self.lbl_thumb = QPushButton()
-        self.lbl_thumb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.lbl_thumb.clicked.connect(self._open_thumbnail)
-        self.lbl_thumb.setStyleSheet(
-            "QPushButton{background:#eef2f6;color:#475569;font-size:12px;border:1px solid transparent;"
-            "border-radius:6px;padding:0;}"
-            "QPushButton:focus{border-color:#2563eb;}"
-        )
-        img_lay.addWidget(self.lbl_thumb, 1)
-
-        tools = QHBoxLayout()
-        tools.setSpacing(3)
-        t_btns = [
-            ("擦", "擦除文字与水印", lambda: self.request_erase.emit(self.panel_id)),
-            ("超", "Real-ESRGAN 4x 超分", lambda: self.request_upscale.emit(self.panel_id)),
-            ("截", "在左侧重新框选截图", lambda: self.request_snip.emit(self.panel_id)),
-            ("原", "还原原始图片", lambda: self.request_revert.emit(self.panel_id)),
-            ("删", "清除图片", lambda: self.request_clear_img.emit(self.panel_id)),
-        ]
-        for txt, tip, cb in t_btns:
-            tb = QPushButton(txt)
-            tb.setFixedSize(29, 22)
-            tb.setToolTip(tip)
-            tb.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-            hover_bg = "#ef4444" if txt == "删" else "#0ea5e9"
-            tb.setStyleSheet(
-                f"QPushButton{{background:#ffffff;color:#334155;border:1px solid #cbd5e1;border-radius:5px;"
-                f"padding:0px;margin:0px;font-size:11px;font-weight:bold;text-align:center;}}"
-                f"QPushButton:hover{{background:{hover_bg};color:#ffffff;border-color:{hover_bg};}}"
-            )
-            tb.clicked.connect(cb)
-            tools.addWidget(tb)
-        img_lay.addLayout(tools)
-        lay.addWidget(img_box)
-
-        # 3. 智能着色属性胶囊（未设时呈现柔和浅灰，配置后自动高亮语义色标！）
-        ctrl_wrap = QWidget()
-        ctrl_wrap.setFixedWidth(148)
-        ctrl_wrap.setStyleSheet("background:transparent;")
-        ctrl_lay = QVBoxLayout(ctrl_wrap)
-        ctrl_lay.setContentsMargins(2, 2, 2, 2)
-        ctrl_lay.setSpacing(7)
-
-        self.btn_kf = self._make_prop_row(ctrl_lay, "关键帧", self._kf_label(panel.get("keyframe", "default")), self._pick_keyframe)
-        self._refresh_framing_label()
-        self.btn_fx = self._make_prop_row(ctrl_lay, "特效", panel.get("effect") or "点击选择", self._pick_effect)
-        self.btn_tr = self._make_prop_row(ctrl_lay, "转场", panel.get("transition") or "点击选择", self._pick_transition)
-        self.btn_sfx = self._make_prop_row(ctrl_lay, "音效", panel.get("sfx") or "点击选择", self._pick_sfx)
-
-        dur_row = QHBoxLayout()
-        dur_lbl = QLabel("时长")
-        dur_lbl.setStyleSheet("color:#475569;font-size:11.5px;background:transparent;")
-        self.lbl_dur = QLabel(f"{panel.get('duration', 3.5):.1f}s")
-        self.lbl_dur.setStyleSheet(
-            "background:#f1f5f9;color:#334155;font-size:11px;font-weight:bold;border-radius:4px;padding:1px 6px;"
-        )
-        dur_row.addWidget(dur_lbl)
-        dur_row.addStretch()
-        dur_row.addWidget(self.lbl_dur)
-        ctrl_lay.addLayout(dur_row)
-        lay.addWidget(ctrl_wrap)
-
-        # 4. 纸感舒适文案编辑区
-        self.txt_script = _ScriptTextEdit()
-        self.txt_script.setPlainText(panel.get("text") or "")
-        self.txt_script.setPlaceholderText("输入解说文案")
-        self.txt_script.setAccessibleName("解说文案")
-        self.txt_script.setFixedHeight(156)
-        self.txt_script.setStyleSheet(
-            "QTextEdit{background:#ffffff;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;font-size:13.5px;color:#1e293b;}"
-            "QTextEdit:focus{background:#ffffff;border:1.5px solid #0ea5e9;}"
-        )
-        self.txt_script.focused.connect(lambda: self.selected.emit(self.panel_id))
-        self.txt_script.textChanged.connect(self._on_text_changed)
-        self.txt_script.image_pasted.connect(lambda pm: self.paste_image.emit(self.panel_id, pm))
-        lay.addWidget(self.txt_script, 1)
-
-        self.refresh_prop_styles()
-        self.refresh_thumb()
-        self.set_selected(False)
-
-    def _make_prop_row(self, parent_lay, label, btn_text, slot):
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        lbl = QLabel(label)
-        lbl.setFixedWidth(40)
-        lbl.setStyleSheet("color:#64748b;font-size:11.5px;background:transparent;")
-        btn = QPushButton(btn_text)
-        btn.setFixedHeight(25)
-        btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        btn.clicked.connect(slot)
-        row.addWidget(lbl)
-        row.addWidget(btn, 1)
-        parent_lay.addLayout(row)
-        return btn
-
-    def refresh_prop_styles(self):
-        """未设置属性保持柔和浅灰，已配置时高亮为对应语义色标，一眼看清全片节奏！"""
-        specs = (
-            (self.btn_kf, "#ccfbf1", "#0f766e", "#5eead4"),   # 关键帧：清透青
-            (self.btn_fx, "#ede9fe", "#6d28d9", "#c4b5fd"),   # 特效：雅致紫
-            (self.btn_tr, "#e0f2fe", "#0369a1", "#7dd3fc"),   # 转场：天蓝
-            (self.btn_sfx, "#fef3c7", "#b45309", "#fcd34d"),  # 音效：暖琥珀
-        )
-        for btn, bg, fg, bd in specs:
-            txt = (btn.text() or "").strip()
-            is_active = bool(txt) and txt not in ("点击选择", "默认运镜", "无")
-            if is_active:
-                btn.setStyleSheet(
-                    f"QPushButton{{background:{bg};color:{fg};border:1px solid {bd};border-radius:6px;"
-                    f"font-size:11px;font-weight:bold;padding:0 6px;}}"
-                    f"QPushButton:hover{{border-color:{fg};}}"
-                )
-            else:
-                btn.setStyleSheet(
-                    "QPushButton{background:#f1f5f9;color:#64748b;border:1px solid #e2e8f0;border-radius:6px;"
-                    "font-size:11px;padding:0 6px;}"
-                    "QPushButton:hover{background:#e2e8f0;color:#334155;border-color:#cbd5e1;}"
-                )
-
-    def _kf_label(self, code):
-        for k, v in KEYFRAME_ITEMS:
-            if k == code:
-                return v
-        return "点击选择"
-
-    def _edit_subject(self):
-        dlg = QDialog(self)
-        dlg.setWindowTitle("分镜取景")
-        layout = QVBoxLayout(dlg)
-        layout.addWidget(QLabel("点击人物或动作中心。绿框为首帧，橙框为尾帧。"))
-        preview = _FocusPreview(self.panel,self.target_aspect,self.motion_speed,int(self.lbl_idx.text()))
-        layout.addWidget(preview, alignment=Qt.AlignmentFlag.AlignHCenter)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(dlg.accept)
-        buttons.rejected.connect(dlg.reject)
-        layout.addWidget(buttons)
-        if dlg.exec()==QDialog.DialogCode.Accepted and preview.panel.get("subject_override"):
-            self.panel["subject_override"]=preview.panel["subject_override"]
-            self.panel.pop("jianying_motion",None)
-            self.panel.pop("framing_review",None)
-            self._refresh_framing_label()
-            self.changed.emit("指定画面主体")
-
-    def _refresh_framing_label(self):
-        review = self.panel.get("framing_review")
-        label = self._kf_label(self.panel.get("keyframe","default"))
-        self.btn_kf.setText(("待复核 · " if review else "")+label)
-        self.btn_kf.setToolTip(review or "查看首尾帧取景，或点击原图指定主体")
-
-    def _reset_subject(self):
-        self.panel.pop("subject_override",None)
-        self.panel.pop("jianying_motion",None)
-        self.panel["track_subject"]=True
-        self._refresh_framing_label()
-        self.changed.emit("恢复自动取景")
-
-    def _pick_keyframe(self):
-        menu = QMenu(self)
-        if os.path.isfile(self.panel.get("image_path") or ""):
-            menu.addAction("预览取景 / 指定主体…",self._edit_subject)
-            if self.panel.get("subject_override"):
-                menu.addAction("恢复自动选取主体",self._reset_subject)
-            menu.addSeparator()
-        for code, label in KEYFRAME_ITEMS:
-            act = QAction("恢复自动编排" if code=="default" else label, self)
-            act.triggered.connect(lambda _, c=code, l=label: self._set_kf(c, l))
-            menu.addAction(act)
-        menu.exec(self.btn_kf.mapToGlobal(self.btn_kf.rect().bottomLeft()))
-
-    def _lock_direction(self, field, selected):
-        locks = set(self.panel.get("direction_locks") or [])
-        if selected:
-            locks.add(field)
-        else:
-            locks.discard(field)
-        self.panel["direction_locks"] = sorted(locks)
-
-    def _set_kf(self, code, label):
-        self._lock_direction("keyframe", code != "default")
-        self.panel.pop("jianying_motion", None)
-        self.panel["keyframe"] = code
-        self._refresh_framing_label()
-        self.refresh_prop_styles()
-        self.changed.emit("设置关键帧")
-
-    def _pick_effect(self):
-        self._pick_simple(self.btn_fx, "effect", EFFECT_ITEMS, _local_visual_groups("effect"))
-
-    def _pick_transition(self):
-        self._pick_simple(self.btn_tr, "transition", TRANSITION_ITEMS, _local_visual_groups("transition"))
-
-    def _pick_sfx(self):
-        labels, groups = _sfx_choices()
-        self._pick_simple(self.btn_sfx, "sfx", labels, groups)
-
-    def _pick_simple(self, btn, field, items, groups):
-        menu = QMenu(self)
-
-        def add_items(target, labels):
-            for label in labels:
-                action = target.addAction("恢复自动编排" if label=="点击选择" else label)
-                action.triggered.connect(lambda _, choice=label: self._set_simple(btn, field, choice))
-
-        add_items(menu, items[:-1])
-        if groups:
-            menu.addSeparator()
-            for category, labels in groups.items():
-                add_items(menu.addMenu(category), labels)
-        add_items(menu, items[-1:])
-        menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
-
-    def _set_simple(self, btn, field, label):
-        self._lock_direction(field, label != "点击选择")
-        self.panel[field] = label
-        if field == "sfx":
-            self.panel["sfx_key"] = ""
-        btn.setText(label)
-        self.refresh_prop_styles()
-        self.changed.emit({"effect": "设置特效", "transition": "设置转场", "sfx": "设置音效"}[field])
-
-    def _on_text_changed(self):
-        self.panel["text"] = self.txt_script.toPlainText()
-        self.text_edited.emit(self.panel_id)
-
-    def _open_thumbnail(self):
-        self.selected.emit(self.panel_id)
-        if not self.lbl_thumb.icon().isNull():
-            self.request_preview.emit(self.panel_id)
-
-    def refresh_thumb(self):
-        ip = self.panel.get("image_path")
-        thumbnail = QPixmap()
-        if ip and os.path.isfile(ip):
-            try:
-                st = os.stat(ip)
-                cache_key = (ip, st.st_mtime_ns, st.st_size)
-            except OSError:
-                cache_key = None
-            thumbnail = _THUMB_CACHE.get(cache_key)
-            if thumbnail is None:
-                image = QPixmap(ip)
-                thumbnail = image.scaled(150, 124, Qt.AspectRatioMode.KeepAspectRatio,
-                                         Qt.TransformationMode.SmoothTransformation) if not image.isNull() else image
-                if cache_key and not thumbnail.isNull():
-                    if len(_THUMB_CACHE) > 400:
-                        _THUMB_CACHE.clear()
-                    _THUMB_CACHE[cache_key] = thumbnail
-        has_image = not thumbnail.isNull()
-        self.lbl_thumb.setIcon(QIcon(thumbnail) if has_image else QIcon())
-        if has_image:
-            self.lbl_thumb.setIconSize(thumbnail.size())
-        self.lbl_thumb.setText("" if has_image else "待添加画面")
-        self.lbl_thumb.setAccessibleName("预览分镜图片" if has_image else "选中未添加画面的分镜")
-        self.lbl_thumb.setToolTip("查看分镜大图" if has_image else "F3 吸格 · F2 框选 · Ctrl+V 粘贴")
-        self.lbl_thumb.setCursor(Qt.CursorShape.PointingHandCursor if has_image else Qt.CursorShape.ArrowCursor)
-
-    def set_selected(self, is_sel):
-        if getattr(self, "_is_sel_state", None) == is_sel:
-            return
-        self._is_sel_state = is_sel
-        if is_sel:
-            self.setStyleSheet(
-                "QFrame#panelRow{background:#f0f7ff;border:1px solid #2563eb;border-radius:10px;}"
-            )
-        else:
-            self.setStyleSheet(
-                "QFrame#panelRow{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;}"
-            )
-
-    def mousePressEvent(self, event):
-        super().mousePressEvent(event)
-        self.selected.emit(self.panel_id)
-
-
-class _ProjectSelector(QComboBox):
-    """A single project heading and selector, with the full title in its popup."""
-
-    def paintEvent(self, event):
-        painter = QStylePainter(self)
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        rect = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
-                                           QStyle.SubControl.SC_ComboBoxEditField, self)
-        option.currentText = self.fontMetrics().elidedText(
-            option.currentText, Qt.TextElideMode.ElideRight, max(0, rect.width() - 8))
-        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
-        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
-
-
 class StoryboardPane(QWidget):
     """右半屏：1:1 高密度分镜文案表 + 音频/字幕导入 + AI 擦字/超分/配音 + 剪映草稿导出"""
 
@@ -597,8 +104,7 @@ class StoryboardPane(QWidget):
     def __init__(self, parent=None, *, autoload=True):
         super().__init__(parent)
         self.cfg = load_settings()
-        self.projects_root = os.path.join(self.cfg["data_dir"], "projects")
-        os.makedirs(self.projects_root, exist_ok=True)
+        self.projects_root = ensure_projects_root(self.cfg["data_dir"])
 
         self.project = None
         self._managed_workspace = not autoload
@@ -607,6 +113,7 @@ class StoryboardPane(QWidget):
         self.row_widgets = {}
         self.master_audio_path = None
         self._worker = None
+        self._project_revision = None
         self._project_dirty = False
         self._history = None
 
@@ -729,7 +236,10 @@ class StoryboardPane(QWidget):
         btn_dl_txt = self._tool_btn("下载文案", "file_text", "#0d9488")
         btn_clean_all = self._tool_btn("去白边清气泡", "broom", "#0891b2")
         btn_upscale_all = self._tool_btn("一键超分", "sparkles", "#059669")
-        btn_smart_kf = self._tool_btn("智能拉帧配效", "zap", "#ea580c", accent=True)
+        btn_draft = self._tool_btn("AI 初稿", "file_text", "#0d9488")
+        btn_smart_kf = self._tool_btn("智能编排", "zap", "#ea580c", accent=True)
+        btn_review = self._tool_btn("复核", "image", "#2563eb")
+        btn_review.setToolTip("按字幕检查取景与配效")
         btn_desens = self._tool_btn("去血腥过审", "shield", "#dc2626")
 
         btn_imp_audio = self._tool_btn("导入音频", "music", "#d97706")
@@ -741,7 +251,9 @@ class StoryboardPane(QWidget):
         btn_dl_txt.clicked.connect(self._download_script_txt)
         btn_clean_all.clicked.connect(self._batch_auto_clean)
         btn_upscale_all.clicked.connect(self._batch_upscale)
+        btn_draft.clicked.connect(self._draft_dialog)
         btn_smart_kf.clicked.connect(self._smart_direct_dialog)
+        btn_review.clicked.connect(self._review_direction)
         btn_desens.clicked.connect(self._batch_desensitize)
         btn_imp_audio.clicked.connect(self._import_master_audio)
         btn_trim_audio.clicked.connect(self._trim_master_audio_dialog)
@@ -781,7 +293,9 @@ class StoryboardPane(QWidget):
         act_row1.addWidget(btn_upscale_all)
         act_row1.addWidget(btn_desens)
         act_row1.addWidget(self._vsep())
+        act_row1.addWidget(btn_draft)
         act_row1.addWidget(btn_smart_kf)
+        act_row1.addWidget(btn_review)
         act_row1.addStretch()
 
         act_row2.addWidget(btn_imp_audio)
@@ -966,7 +480,7 @@ class StoryboardPane(QWidget):
 
     def _write_state(self, project, steps, cursor):
         document = self._project_document(project, steps, cursor)
-        write_json_atomic(Path(self._proj_dir(project["id"])) / "project.json", document)
+        self._project_revision = save_project(self.projects_root, document, self._project_revision)
         project["updated_at"] = document["updated_at"]
 
     @staticmethod
@@ -1046,6 +560,7 @@ class StoryboardPane(QWidget):
             _, panel = self._find_panel(pid)
             row = self.row_widgets[pid]
             row.panel = panel
+            row._refresh_framing_label()
             editor = row.txt_script
             pos = editor.textCursor().position()
             editor.blockSignals(True)
@@ -1070,7 +585,12 @@ class StoryboardPane(QWidget):
         if self._project_dirty:
             try:
                 self._save_project()
-            except OSError as exc:
+            except ProjectConflict as exc:
+                self._save_timer.stop()
+                from desktop.project_conflict import resolve_conflict
+                resolve_conflict(self, exc)
+                return False
+            except (OSError, ValueError) as exc:
                 LOGGER.exception("Project save failed; project=%s", self.project["id"])
                 QMessageBox.critical(self, "工程保存失败", str(exc))
                 return False
@@ -1085,12 +605,20 @@ class StoryboardPane(QWidget):
     def _load_all_projects(self, target_pid=None):
         if self.has_running_task() or not self.flush_pending_save():
             return False
-        projects = list_projects(self.projects_root)
+        failures = {}
+        try:
+            projects = list_projects(self.projects_root, failures=failures)
+            if not projects and not target_pid and not failures:
+                projects.append(self._create_project_record("我的漫剧项目"))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "作品库不可用", str(exc))
+            return False
         if target_pid and not any(p["id"] == target_pid for p in projects):
             self.status_message.emit("工程已移走或无法读取，请刷新大厅")
             return False
         if not projects:
-            projects.append(self._create_project_record("我的漫剧项目"))
+            self.status_message.emit("工程无法读取，请在大厅查看详情")
+            return False
 
         self.cmb_projects.blockSignals(True)
         self.cmb_projects.clear()
@@ -1104,7 +632,7 @@ class StoryboardPane(QWidget):
         return self._open_project(chosen_pid)
 
     def _create_project_record(self, name):
-        return create_project(self.projects_root, name, name)
+        return create_project(self.projects_root, name, name, require_existing=True)
 
     _make_blank_panel = staticmethod(make_blank_panel)
 
@@ -1112,18 +640,16 @@ class StoryboardPane(QWidget):
         if self.has_running_task() or not self.flush_pending_save():
             return False
         pdir = self._proj_dir(pid)
-        jp = os.path.join(pdir, "project.json")
-        if not os.path.isfile(jp):
-            return False
         try:
-            with open(jp, "r", encoding="utf-8-sig") as f:
-                document = json.load(f)
+            document, revision = load_project(self.projects_root, pid)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "打开工程失败", str(exc))
             return False
         self.project = document
+        self._project_revision = revision
+        self._project_dirty = False
         saved_history = self.project.pop(HISTORY_KEY, None)
-        if not self.project.get("panels"):
+        if not self.project.get("panels") and not saved_history:
             self.project["panels"] = [self._make_blank_panel()]
             self._project_dirty = True
         # 便携跨设备路径自适应：若项目随软件迁移到其他盘符/电脑，自动按相对路径重定位图片与音频
@@ -1146,13 +672,13 @@ class StoryboardPane(QWidget):
                 if os.path.isfile(cand) and p.get("audio_path") != cand:
                     p["audio_path"] = cand
                     rebased = True
-        self.selected_panel_id = self.project["panels"][0]["id"]
+        self.selected_panel_id = self.project["panels"][0]["id"] if self.project["panels"] else None
         self._history = ProjectHistory(self.project, saved_history, self.selected_panel_id)
         self._update_history_actions()
         if rebased:
             try:
                 self._save_project()
-            except OSError:
+            except (OSError, ValueError):
                 LOGGER.exception("Could not persist relocated media; project=%s", pid)
         self._refresh_project_header(pdir)
         self._rebuild_rows(preserve_scroll=False)
@@ -1188,7 +714,11 @@ class StoryboardPane(QWidget):
         name, ok = QInputDialog.getText(self, "新建漫剧项目", "请输入项目名称（如：长生俱乐部104）：")
         if not ok or not name.strip():
             return
-        proj = self._create_project_record(name.strip())
+        try:
+            proj = self._create_project_record(name.strip())
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "新建失败", str(exc))
+            return
         self._request_project(proj["id"])
 
     def _rename_project(self):
@@ -1201,7 +731,7 @@ class StoryboardPane(QWidget):
         self.project["name"] = name.strip()
         try:
             self._save_project("重命名工程")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.project["name"] = old_name
             QMessageBox.critical(self, "重命名失败", str(exc))
             return
@@ -1222,6 +752,7 @@ class StoryboardPane(QWidget):
         rw.move_row.connect(self._move_row)
         rw.request_snip.connect(self._snip_for_row)
         rw.request_preview.connect(self._preview_row)
+        rw.request_reframe.connect(self._reframe_row)
         rw.request_erase.connect(self._erase_row)
         rw.request_upscale.connect(self._upscale_single_row)
         rw.request_revert.connect(self._revert_row)
@@ -1456,8 +987,8 @@ class StoryboardPane(QWidget):
         if panel is None:
             panel = self._make_blank_panel()
             self.project["panels"].append(panel)
-            idx = len(self.project["panels"]) - 1
-            target_id = panel["id"]
+            target_id = self.selected_panel_id = panel["id"]
+            self._rebuild_rows()
 
         self._apply_pixmap_to_row(target_id, pixmap, auto_advance=True)
 
@@ -1466,16 +997,19 @@ class StoryboardPane(QWidget):
         if panel is None:
             return
         pdir = self._proj_dir(self.project["id"])
-        img_dir = os.path.join(pdir, "images")
-        os.makedirs(img_dir, exist_ok=True)
-        out_path = os.path.join(img_dir, f"cap_{uuid.uuid4().hex[:8]}.png")
-        if not pixmap.save(out_path, "PNG"):
+        try:
+            img_dir = project_media_dir(self.projects_root, self.project["id"], "images")
+            out_path = str(img_dir / f"cap_{uuid.uuid4().hex}.png")
+            if not pixmap.save(out_path, "PNG"):
+                raise OSError("请检查可用空间和目录权限。")
+        except (OSError, ValueError) as exc:
             LOGGER.error("Screenshot could not be written; project=%s row=%s", self.project["id"], pid)
-            QMessageBox.critical(self, "截图保存失败", out_path)
+            QMessageBox.critical(self, "截图保存失败", str(exc))
             return
 
         for key in ("subject_override","framing_review","jianying_motion","motion_plan"):
             panel.pop(key,None)
+        forget_source(panel)
         panel["image_path"] = out_path
         panel["image_rel"] = os.path.relpath(out_path, pdir).replace("\\", "/")
         panel["width"] = pixmap.width()
@@ -1520,7 +1054,6 @@ class StoryboardPane(QWidget):
             return False
 
         project = self.project
-        img_dir = Path(self._proj_dir(project["id"])) / "images"
         previous_selection = self.selected_panel_id
         previous_panels = project["panels"]
         previous_updated_at = project.get("updated_at")
@@ -1534,7 +1067,8 @@ class StoryboardPane(QWidget):
         first_new_id = None
         created = []
         try:
-            img_dir.mkdir(parents=True, exist_ok=True)
+            img_dir = project_media_dir(self.projects_root, project["id"], "images")
+            originals = {}
             for im in pil_images:
                 out_path = img_dir / f"cap_{uuid.uuid4().hex}.png"
                 with out_path.open("xb") as output:
@@ -1553,6 +1087,7 @@ class StoryboardPane(QWidget):
                     width=w, height=h, backup_rel=None, upscaled=False,
                     ver=int(time.time() * 1000),
                 )
+                bind_slice(target, im, img_dir.parent, created, originals)
                 target.pop("cleanup_revision", None)
                 if first_new_id is None:
                     first_new_id = target["id"]
@@ -1604,19 +1139,17 @@ class StoryboardPane(QWidget):
         if not ip or not os.path.isfile(ip):
             return
         pdir = self._proj_dir(self.project["id"])
-        bdir = os.path.join(pdir, "backups")
-        os.makedirs(bdir, exist_ok=True)
+        bdir = project_media_dir(self.projects_root, self.project["id"], "backups")
         existing = panel.get("backup_rel")
         if existing and os.path.isfile(os.path.join(pdir, existing)):
             return
-        dst = os.path.join(bdir, f"{panel['id']}_{uuid.uuid4().hex}_orig{os.path.splitext(ip)[1]}")
+        dst = os.path.join(bdir, f"{uuid.uuid4().hex}_orig{os.path.splitext(ip)[1]}")
         if not os.path.isfile(dst):
             shutil.copy2(ip, dst)
             panel["backup_rel"] = os.path.relpath(dst, pdir).replace("\\", "/")
 
     def _image_version_path(self, suffix):
-        folder = Path(self._proj_dir(self.project["id"])) / "images"
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = project_media_dir(self.projects_root, self.project["id"], "images")
         return folder / f"edit_{uuid.uuid4().hex}{suffix}"
 
     def _panel_with_version(self, panel, path, upscaled):
@@ -1641,6 +1174,8 @@ class StoryboardPane(QWidget):
                     checked = panel.get("cleanup_revision")
                     inherit = not restore_original and checked and checked == _image_revision(panel)
                     panel = self._panel_with_version(panel, path, upscaled)
+                    if restore_original:
+                        panel.update(source_rect=list(FULL), source_manual=True)
                     if inherit:
                         panel["cleanup_revision"] = _image_revision(panel)
                     else:
@@ -1656,6 +1191,10 @@ class StoryboardPane(QWidget):
             return False
         self._rebuild_rows()
         return True
+
+    def _reframe_row(self, pid):
+        from desktop.reframe import edit_source
+        edit_source(self, pid)
 
     def _preview_row(self, pid):
         if self.has_running_task():
@@ -1682,6 +1221,23 @@ class StoryboardPane(QWidget):
                 raise OSError("无法写入截图，请检查目录权限和磁盘空间。")
             base = self._make_blank_panel() if insert else source
             row = self._panel_with_version(base, path, False)
+            row["source_manual"] = True
+            if isinstance(parent, PanelPreviewDialog):
+                selection = parent.view.selection
+                src = parent.view.image.pixmap()
+                local = [selection.x()/src.width(), selection.y()/src.height(),
+                         (selection.x()+selection.width())/src.width(),
+                         (selection.y()+selection.height())/src.height()]
+                rect = FULL if parent.compare.isChecked() else source.get("source_rect", FULL)
+                row["source_rect"] = sub_box(rect, local)
+                if insert:
+                    # Both crops can return to exactly the same complete original.
+                    linked = dict(source)
+                    self._backup_image(linked)
+                    for key in ("backup_rel", "source_image_id", "focus_regions", "source_number"):
+                        if linked.get(key):
+                            row[key] = linked[key]
+            row.pop("direction_plan", None)
             for key in ("subject_override", "subject_fx", "subject_fy", "framing_review",
                         "jianying_motion", "motion_plan", "cleanup_revision"):
                 row.pop(key, None)
@@ -1735,7 +1291,7 @@ class StoryboardPane(QWidget):
             dlg.deleteLater()
             if applied:
                 return self._apply_image_versions({pid: (path, panel.get("upscaled", False))}, "擦除图片")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.critical(parent, "图片擦除失败", str(exc))
         if path is not None:
             path.unlink(missing_ok=True)
@@ -1743,13 +1299,13 @@ class StoryboardPane(QWidget):
 
     def _run_image_edits(self, targets, label, operation, model=None, scale=4):
         versions = {}
-        folder = Path(self._proj_dir(self.project["id"])) / "images"
+        project_id = self.project["id"]
 
         def task(prog, prog_num, row_upd):
             total = len(targets)
             prog(label)
             prog_num(0, total)
-            folder.mkdir(parents=True, exist_ok=True)
+            folder = project_media_dir(self.projects_root, project_id, "images")
             try:
                 for i, panel in enumerate(targets, 1):
                     prog(f"{label}（{i}/{total}）")
@@ -1968,13 +1524,15 @@ class StoryboardPane(QWidget):
             return
         bp = os.path.join(self._proj_dir(self.project["id"]), panel["backup_rel"])
         if os.path.isfile(bp):
-            path = self._image_version_path(Path(bp).suffix)
+            path = None
             try:
+                path = self._image_version_path(Path(bp).suffix)
                 shutil.copy2(bp, path)
                 if self._apply_image_versions({pid: (path, False)}, "还原原图", restore_original=True):
                     self.status_message.emit("已还原为原始截图")
-            except OSError as exc:
-                path.unlink(missing_ok=True)
+            except (OSError, ValueError) as exc:
+                if path is not None:
+                    path.unlink(missing_ok=True)
                 QMessageBox.critical(self, "还原原图失败", str(exc))
 
     def _clear_row_img(self, pid):
@@ -1983,11 +1541,12 @@ class StoryboardPane(QWidget):
             return
         try:
             self._backup_image(panel)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             QMessageBox.critical(self, "无法备份图片", str(exc))
             return
         for key in ("subject_override","framing_review","jianying_motion","motion_plan"):
             panel.pop(key,None)
+        forget_source(panel)
         panel["image_path"] = None
         panel["image_rel"] = None
         panel.pop("cleanup_revision", None)
@@ -2003,7 +1562,9 @@ class StoryboardPane(QWidget):
             return
         for p in self.project["panels"]:
             p["keyframe"] = code
-            p.pop("jianying_motion", None)
+            p["direction_locks"] = sorted(set(p.get("direction_locks") or []) | {"keyframe"})
+            for key in ("jianying_motion", "motion_plan", "direction_plan"):
+                p.pop(key, None)
             rw = self.row_widgets.get(p["id"])
             if rw is not None:
                 rw._refresh_framing_label()
@@ -2018,6 +1579,7 @@ class StoryboardPane(QWidget):
             return
         for p in self.project["panels"]:
             p["transition"] = val
+            p["direction_locks"] = sorted(set(p.get("direction_locks") or []) | {"transition"})
             rw = self.row_widgets.get(p["id"])
             if rw is not None:
                 rw.btn_tr.setText(val)
@@ -2034,11 +1596,11 @@ class StoryboardPane(QWidget):
         rel = f"audio/master_{uuid.uuid4().hex[:8]}{os.path.splitext(path)[1]}"
         dest = os.path.join(pdir, rel)
         try:
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            project_media_dir(self.projects_root, self.project["id"], "audio")
             shutil.copy2(path, dest)
             self._set_master_audio(dest, os.path.basename(path))
             LOGGER.info("Master audio imported; project=%s", self.project["id"])
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             LOGGER.exception("Master audio import failed")
             QMessageBox.critical(self, "主音频导入失败", str(exc))
 
@@ -2047,12 +1609,29 @@ class StoryboardPane(QWidget):
         original = self.project
         self.project = {**original, "master_audio_rel": Path(os.path.relpath(path, pdir)).as_posix(),
                         "master_audio_name": display_name}
+        # Only rows timed from the master depend on this file. Keep exact imported
+        # subtitles and independent per-shot recordings intact.
+        rows = []
+        for panel in original["panels"]:
+            if (panel.get("direction_plan") and not panel.get("audio_path")
+                    and not (panel.get("caption_cues") and
+                             panel.get("caption_source_text") == (panel.get("text") or "").strip())):
+                panel = dict(panel, framing_review="主音频已更换，请重新编排")
+                panel.pop("direction_plan", None)
+                panel.pop("motion_plan", None)
+            rows.append(panel)
+        self.project["panels"] = rows
         try:
             self._save_project("更换主音频")
-        except OSError:
+        except (OSError, ValueError):
             self.project = original
             raise
         self.master_audio_path = path
+        for panel in rows:
+            row = self.row_widgets.get(panel["id"])
+            if row and row.panel is not panel:
+                row.panel = panel
+                row._refresh_framing_label()
         self._refresh_master_audio_label()
 
     def _refresh_master_audio_label(self):
@@ -2107,11 +1686,11 @@ class StoryboardPane(QWidget):
             return
 
         out_dir = os.path.join(self._proj_dir(self.project["id"]), "audio")
-        os.makedirs(out_dir, exist_ok=True)
         base = os.path.splitext(os.path.basename(src))[0]
         out_wav = os.path.join(out_dir, f"{base}_已剪气口_{uuid.uuid4().hex[:6]}.wav")
 
         try:
+            project_media_dir(self.projects_root, self.project["id"], "audio")
             res = trim_audio_breath_pauses(
                 src,
                 out_wav,
@@ -2185,8 +1764,7 @@ class StoryboardPane(QWidget):
                 imported.append(panel)
 
             if has_content and mode in (replace, match, timeline):
-                backup = os.path.join(self._proj_dir(self.project["id"]), "backups")
-                os.makedirs(backup, exist_ok=True)
+                backup = project_media_dir(self.projects_root, self.project["id"], "backups")
                 write_json_atomic(os.path.join(backup, f"project_before_import_{uuid.uuid4().hex[:8]}.json"),
                                   self.project)
             if mode == timeline:
@@ -2246,7 +1824,7 @@ class StoryboardPane(QWidget):
             self.selected_panel_id = panels[sel]["id"]
             try:
                 self._save_project("导入字幕或文案")
-            except OSError:
+            except (OSError, ValueError):
                 self.project = original
                 self.selected_panel_id = old_selection
                 raise
@@ -2283,7 +1861,7 @@ class StoryboardPane(QWidget):
             if (panel.get("tts_key") == key and os.path.isfile(panel.get("audio_path") or "")
                     and panel.get("audio_duration", 0) > 0):
                 continue
-            jobs.append((script, audio_dir / f"{panel['id']}_{uuid.uuid4().hex[:8]}{suffix}"))
+            jobs.append((script, audio_dir / f"voice_{uuid.uuid4().hex}{suffix}"))
             panel_keys.append((panel["id"], key))
         reused = len(targets) - len(jobs)
         updated = {}
@@ -2293,7 +1871,7 @@ class StoryboardPane(QWidget):
             done = reused
             prog_num(done, total)
             prog(f"🎙 {'Piper 本地配音' if offline else 'Edge 在线配音'}（{done}/{total}）")
-            audio_dir.mkdir(parents=True, exist_ok=True)
+            project_media_dir(self.projects_root, project["id"], "audio")
 
             def clip_finished(index, result):
                 nonlocal done
@@ -2337,7 +1915,7 @@ class StoryboardPane(QWidget):
             self.project = {**project, "panels": panels}
             try:
                 self._save_project("批量生成配音")
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 self.project = project
                 LOGGER.exception("Voice results could not be saved; project=%s", project["id"])
                 self.status_message.emit("配音已生成，分镜未保存")
@@ -2349,9 +1927,10 @@ class StoryboardPane(QWidget):
         self._run_bg("tts", task, on_done=apply_audio, modifies_project=False)
 
     def _export_handoff_package(self):
-        if not self.project:
-            return
-        self._save_project()
+        if self.project and self.flush_pending_save():
+            self._write_handoff_package()
+
+    def _write_handoff_package(self):
         default_name = f"{self.project['name']}_外包交接包.zip"
         path, _ = QFileDialog.getSaveFileName(self, "导出外包剪辑交接包", default_name, "ZIP 压缩包 (*.zip)")
         if not path:
@@ -2363,19 +1942,15 @@ class StoryboardPane(QWidget):
             )
             LOGGER.info("Handoff exported; project=%s rows=%d", self.project["id"], res["panel_count"])
             QMessageBox.information(
-                self,
-                "导出成功",
-                f"外包交接包已生成！\n\n"
-                f"文件位置：{res['zip_path']}\n"
-                f"包含：{res['panel_count']} 个分镜 · {res['image_count']} 张高清图 · {res['total_words']} 字文案\n\n"
-                f"直接把该压缩包发给外包剪辑师：\n"
-                f"1. 他解压后双击「分镜图文对照表.html」即可浏览器直接看每张图配哪几句文案（带一键复制、点击放大、勾选已剪进度）\n"
-                f"2. 如果他也安装了漫创工坊，点「导入交接包」可直接还原整套工程并一键导出剪映！",
+                self, "导出成功",
+                f"已导出 {res['panel_count']} 个分镜、{res['audio_count']} 段配音、"
+                f"{res['backup_count']} 张备份图" + ("，含主音轨" if res['has_master_audio'] else "")
+                + f"\n{res['zip_path']}",
             )
             self.status_message.emit(f"📤 外包交接包已导出：{os.path.basename(path)}")
         except Exception as e:
             LOGGER.exception("Handoff export failed")
-            QMessageBox.critical(self, "导出失败", str(e))
+            show_handoff_error(self, "导出失败", e)
 
     def _import_handoff_package(self):
         path, _ = QFileDialog.getOpenFileName(self, "导入漫创工坊交接包", "", "ZIP 交接包 (*.zip)")
@@ -2387,7 +1962,7 @@ class StoryboardPane(QWidget):
             self.status_message.emit(f"📥 已成功导入项目：{proj['name']}（共 {len(proj['panels'])} 个分镜）")
         except Exception as e:
             LOGGER.exception("Handoff import failed")
-            QMessageBox.critical(self, "导入失败", str(e))
+            show_handoff_error(self, "导入失败", e)
 
     def _download_script_txt(self):
         path, _ = QFileDialog.getSaveFileName(self, "导出全部文案", f"{self.project['name']}_文案.txt", "文本文件 (*.txt)")
@@ -2412,106 +1987,25 @@ class StoryboardPane(QWidget):
                     count += 1
         self.status_message.emit(f"✅ 已打包 {count} 张分镜图到：{path}")
 
+    def _draft_dialog(self):
+        from desktop.direction_dialog import start_direction
+        start_direction(self, draft=True)
+
     def _smart_direct_dialog(self):
-        valid = [p for p in self.project["panels"] if p.get("image_path") and os.path.isfile(p["image_path"])]
-        if not valid:
-            QMessageBox.information(self, "提示", "请先至少截取或导入 1 张分镜图片")
+        from desktop.direction_dialog import start_direction
+        start_direction(self)
+
+    def _review_direction(self):
+        from desktop.direction_dialog import DirectionReview
+        if not self.project or self.has_running_task():
             return
-
-        dlg = QDialog(self)
-        dlg.setWindowTitle("智能编排分镜")
-        form = QFormLayout(dlg)
-
-        cmb_aspect = QComboBox()
-        for a, l in (
-            ("4:3", "4:3 标准漫剧 (1440×1080 · 推荐)"),
-            ("9:16", "9:16 竖屏 (1080×1920)"),
-            ("16:9", "16:9 横屏 (1920×1080)"),
-            ("3:4", "3:4 图文 (1080×1440)"),
-        ):
-            cmb_aspect.addItem(l, a)
-
-        spn_speed = QDoubleSpinBox()
-        spn_speed.setRange(0.5, 1.8)
-        spn_speed.setSingleStep(0.1)
-        spn_speed.setValue(1.0)
-        spn_speed.setSuffix("x (1.0x=你的黄金匀速)")
-
-        cmb_fast = QComboBox()
-        for v, l in (
-            (0.10, "标准节奏（约每 10~12 镜插入 1 个 3点快速帧）"),
-            (0.16, "高燃密集（约每 6~8 镜插入 1 个 3点快速帧）"),
-            (0.05, "舒缓少量（约每 20 镜插入 1 个 3点快速帧）"),
-            (0.0, "关闭快速帧（全部 2 点纯匀速）"),
-        ):
-            cmb_fast.addItem(l, v)
-
-        chk_subj = QCheckBox("按画幅为人物和动作取景，标出需要复核的镜头")
-        chk_subj.setChecked(True)
-        chk_fx = QCheckBox("在情绪爆点自动匹配剪映真实特效（震动/幻影II/屏闪/色差）")
-        chk_fx.setChecked(True)
-        chk_tr = QCheckBox("自动匹配剪映真实转场（震动II/放射/竖向模糊/推近）")
-        chk_tr.setChecked(True)
-        chk_sfx = QCheckBox("按文案情绪自动匹配本机真实音效（唰/咚/挥刀/爆炸/系统音等）")
-        chk_sfx.setChecked(True)
-
-        form.addRow("目标画幅:", cmb_aspect)
-        form.addRow("基础匀速倍率:", spn_speed)
-        form.addRow("3点快速帧密度:", cmb_fast)
-        form.addRow("", chk_subj)
-        form.addRow("", chk_fx)
-        form.addRow("", chk_tr)
-        form.addRow("", chk_sfx)
-
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        btns.button(QDialogButtonBox.StandardButton.Ok).setText("一键智能编排")
-        btns.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        form.addRow(btns)
-
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-
-        options = {
-            "aspect": cmb_aspect.currentData(),
-            "speed_scale": spn_speed.value(),
-            "fast_frame_density": cmb_fast.currentData(),
-            "enable_subject": chk_subj.isChecked(),
-            "enable_fx": chk_fx.isChecked(),
-            "enable_transitions": chk_tr.isChecked(),
-            "enable_sfx": chk_sfx.isChecked(),
-        }
-        project = self.project
-        planned_panels = [dict(panel) for panel in project["panels"]]
-
-        def task(prog, prog_num, row_upd):
-            prog("⚡ 正在分析图片主体与文案节奏，自动生成匀速/快速关键帧...")
-            prog_num(0, len(valid))
-            stats = auto_direct_panels(planned_panels, progress_cb=lambda n: prog_num(n,len(valid)), **options)
-            prog_num(len(valid), len(valid))
-            return (
-                f"⚡ 智能编排已应用到 {stats['total']} 镜："
-                f"上下匀速 {stats['up_down']} · 左右匀速 {stats['left_right']} · 推拉 {stats['zoom']} · "
-                f"待复核 {len(stats['review'])} 镜（见行内关键帧） · 快速帧 {stats['fast_frames']} · 特效 {stats['effects']} · 转场 {stats['transitions']} · 音效 {stats['sfx']}"
-            )
-
-        def apply_plan():
-            self.project = {**project, "panels": planned_panels, "smart_direction": options}
-            try:
-                self._save_project("智能编排分镜")
-            except OSError as exc:
-                self.project = project
-                LOGGER.exception("Smart direction could not be applied; project=%s", project["id"])
-                self.status_message.emit("智能编排结果未保存")
-                QMessageBox.critical(self, "保存智能编排失败", str(exc))
-                return False
-            self._rebuild_rows()
-            LOGGER.info("Smart direction applied; project=%s panels=%d aspect=%s speed=%s",
-                        project["id"], len(valid), options["aspect"], options["speed_scale"])
-            return True
-
-        self._run_bg("smart-direction", task, on_done=apply_plan, modifies_project=False)
+        aspect = (self.project.get("smart_direction") or {}).get("aspect", "4:3")
+        preview = DirectionReview(self, self.project, aspect)
+        if preview.exec() and preview.row:
+            pid = preview.row["id"]
+            self._select_row(pid)
+            self._scroll_to_panel_soon(pid)
+        preview.deleteLater()
 
     def _export_jianying_dialog(self):
         valid_panels = [p for p in self.project["panels"] if p.get("image_path") and os.path.isfile(p["image_path"])]
@@ -2529,6 +2023,7 @@ class StoryboardPane(QWidget):
             ("9:16", "9:16 竖屏 (1080×1920)"),
             ("16:9", "16:9 横屏 (1920×1080)"),
             ("3:4", "3:4 图文 (1080×1440)"),
+            ("1:1", "1:1 方形 (1080×1080)"),
         ):
             cmb_aspect.addItem(l, a)
         smart_options = self.project.get("smart_direction") or {}
@@ -2612,6 +2107,10 @@ class StoryboardPane(QWidget):
             else:
                 res = export_jianying_draft(drafts_root_dir=cfg["jianying_drafts_dir"], **options)
                 delivery = f"草稿文件夹：{res['draft_dir']}"
+            quality = res.get("boss_quality")
+            if quality:
+                delivery += (f"\nV2 质检通过 · {quality['checked_shots']} 个镜头"
+                             f" · {quality['checked_subtitles']} 条字幕")
             QMessageBox.information(
                 self,
                 "导出成功",
@@ -2729,7 +2228,7 @@ class StoryboardPane(QWidget):
         txt_title.setFixedHeight(64)
 
         cmb_aspect = QComboBox()
-        for a, l in (("4:3", "4:3 漫剧 (1440×1080)"), ("9:16", "9:16 竖屏 (720×1280)"), ("16:9", "16:9 横屏 (1280×720)"), ("3:4", "3:4 图文 (1080×1440)")):
+        for a, l in (("4:3", "4:3 漫剧 (1440×1080)"), ("9:16", "9:16 竖屏 (720×1280)"), ("16:9", "16:9 横屏 (1280×720)"), ("3:4", "3:4 图文 (1080×1440)"), ("1:1", "1:1 方形 (720×720)")):
             cmb_aspect.addItem(l, a)
 
         cmb_pos = QComboBox()
@@ -2811,8 +2310,11 @@ class StoryboardPane(QWidget):
             ("9:16", "9:16 竖屏 (720×1280)"),
             ("16:9", "16:9 横屏 (1280×720)"),
             ("3:4", "3:4 图文 (1080×1440)"),
+            ("1:1", "1:1 方形 (720×720)"),
         ):
             cmb_aspect.addItem(l, a)
+        cmb_aspect.setCurrentIndex(max(0, cmb_aspect.findData(
+            (self.project.get("smart_direction") or {}).get("aspect", "4:3"))))
         spn_dur = QDoubleSpinBox()
         spn_dur.setRange(1.0, 30.0)
         spn_dur.setValue(self.project.get("default_duration", 3.5))
@@ -2873,7 +2375,9 @@ class StoryboardPane(QWidget):
                 fonts_dir=cfg.get("fonts_dir"),
                 progress_cb=lambda cur, tot, msg: (prog_num(cur, tot), prog(msg)),
             )
-            return f"🎬 MP4 成片渲染完成（{res['panel_count']} 镜 · {res['total_duration']}s · {res['resolution']}）：{res['mp4_path']}"
+            skipped = res.get("unsupported_effects") or []
+            note = "（剪映专属效果未渲染：" + "、".join(skipped) + "）" if skipped else ""
+            return f"🎬 MP4 成片渲染完成（{res['panel_count']} 镜 · {res['total_duration']}s · {res['resolution']}）：{res['mp4_path']}" + note
 
         self._run_bg("mp4-export", task, modifies_project=False)
 
