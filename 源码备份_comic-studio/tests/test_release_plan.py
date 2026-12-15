@@ -64,7 +64,7 @@ class InventoryTests(unittest.TestCase):
 
 class PlanTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.base = rp.load_base()
         self.version = "1.99.0"
         self.core = [self.root / n for n in asset_names(self.version)]

@@ -17,7 +17,7 @@ class WorkspaceBackupTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.data = self.root / "工作区"
         self.projects = self.data / "projects"
         self.archive = self.root / "离线备份.zip"

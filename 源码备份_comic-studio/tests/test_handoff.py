@@ -33,7 +33,7 @@ def wav():
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.src = self.root / "工程"
         self.target = self.root / "projects"
         self.target.mkdir()

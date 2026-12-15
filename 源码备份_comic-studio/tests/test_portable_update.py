@@ -249,7 +249,9 @@ class InstallTests(unittest.TestCase):
     def setUpClass(cls):
         work = tempfile.TemporaryDirectory(prefix="comic-update-tests-")
         cls.addClassCleanup(work.cleanup)
-        cls.temp = Path(work.name)
+        # Windows TEMP can use an 8.3 alias. Pass the same long path that
+        # Process.MainModule.FileName reports for the running fixture.
+        cls.temp = Path(work.name).resolve()
         cls.key = RSA.generate(3072)
         pub = cls.temp / "release.pub"
         pub.write_bytes(cls.key.public_key().export_key())
